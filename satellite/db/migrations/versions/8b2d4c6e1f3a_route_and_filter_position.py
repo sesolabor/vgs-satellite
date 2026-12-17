@@ -61,9 +61,11 @@ def upgrade():
 
 
 def downgrade():
+    # Not batch mode: on SQLite it copies and drops rule_chains, and dropping
+    # it deletes every filter through the foreign key. Dropping a column needs
+    # SQLite 3.35 or later.
     for table in [FILTERS, ROUTES]:
-        with op.batch_alter_table(table) as batch_op:
-            batch_op.drop_column('position')
+        op.drop_column(table, 'position')
 
 
 def _set_positions(bind, table: str, positions: list):

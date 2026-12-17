@@ -31,7 +31,9 @@ class Route(Base):
         cascade='all, delete, delete-orphan',
         passive_deletes=True,
         # Filters keep the order of the list they were saved from.
-        order_by='RuleEntry.position',
+        # Two instances editing one route at once can give two filters the
+        # same position.
+        order_by=lambda: [RuleEntry.position, RuleEntry.id],
         collection_class=ordering_list('position'),
     )
 

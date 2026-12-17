@@ -9,12 +9,7 @@ snapshots = Snapshot()
 
 snapshots['test_transform_body[Phase.REQUEST] 1'] = {
     'client_conn': {
-        'address': (
-            '::1',
-            64256,
-            0,
-            0
-        ),
+        'address': ('::1', 64256, 0, 0),
         'alpn_proto_negotiated': b'h2',
         'cipher_name': 'ECDHE-RSA-AES128-GCM-SHA256',
         'clientcert': None,
@@ -26,57 +21,32 @@ snapshots['test_transform_body[Phase.REQUEST] 1'] = {
         'timestamp_tls_setup': 1600522833.9239712,
         'tls_established': True,
         'tls_extensions': [
-            (
-                0,
-                b'\x00\x0e\x00\x00\x0bhttpbin.org'
-            ),
-            (
-                11,
-                b'\x01\x00'
-            ),
-            (
-                10,
-                b'\x00\x06\x00\x1d\x00\x17\x00\x18'
-            ),
+            (0, b'\x00\x0e\x00\x00\x0bhttpbin.org'),
+            (11, b'\x01\x00'),
+            (10, b'\x00\x06\x00\x1d\x00\x17\x00\x18'),
             (
                 13,
-                b'\x00\x1a\x06\x01\x06\x03\xef\xef\x05\x01\x05\x03\x04\x01\x04\x03\xee\xee\xed\xed\x03\x01\x03\x03\x02\x01\x02\x03'
+                b'\x00\x1a\x06\x01\x06\x03\xef\xef\x05\x01\x05\x03\x04\x01\x04\x03\xee\xee\xed\xed\x03\x01\x03\x03\x02\x01\x02\x03',
             ),
-            (
-                16,
-                b'\x00\x0c\x02h2\x08http/1.1'
-            )
+            (16, b'\x00\x0c\x02h2\x08http/1.1'),
         ],
-        'tls_version': 'TLSv1.2'
+        'tls_version': 'TLSv1.2',
     },
     'error': None,
     'id': '805b2a13-c921-48f4-85c4-dbceaea21fb4',
     'intercepted': False,
     'is_replay': None,
     'marked': False,
-    'metadata': {
-    },
+    'metadata': {},
     'mode': 'regular',
     'request': {
         'authority': b'httpbin.org',
         'content': b'{"foo": "bar_redacted"}',
         'headers': (
-            (
-                b'user-agent',
-                b'curl/7.64.1'
-            ),
-            (
-                b'accept',
-                b'*/*'
-            ),
-            (
-                b'content-type',
-                b'application/json'
-            ),
-            (
-                b'content-length',
-                b'23'
-            )
+            (b'user-agent', b'curl/7.64.1'),
+            (b'accept', b'*/*'),
+            (b'content-type', b'application/json'),
+            (b'content-length', b'23'),
         ),
         'host': 'httpbin.org',
         'http_version': b'HTTP/2.0',
@@ -86,80 +56,48 @@ snapshots['test_transform_body[Phase.REQUEST] 1'] = {
         'scheme': b'https',
         'timestamp_end': 1600522833.936801,
         'timestamp_start': 1600522833.932597,
-        'trailers': None
+        'trailers': None,
     },
     'response': {
         'content': b'{\n  "args": {}, \n  "data": "{\\"foo\\": \\"bar\\"}", \n  "files": {}, \n  "form": {}, \n  "headers": {\n    "Accept": "*/*", \n    "Content-Length": "14", \n    "Content-Type": "application/json", \n    "Host": "httpbin.org", \n    "User-Agent": "curl/7.64.1", \n    "X-Amzn-Trace-Id": "Root=1-5f660a52-406ee7a82be72f6c58b5ba7c"\n  }, \n  "json": {\n    "foo": "bar"\n  }, \n  "origin": "185.205.44.203", \n  "url": "https://httpbin.org/post"\n}\n',
         'headers': (
-            (
-                b'date',
-                b'Sat, 19 Sep 2020 13:40:34 GMT'
-            ),
-            (
-                b'content-type',
-                b'application/json'
-            ),
-            (
-                b'content-length',
-                b'426'
-            ),
-            (
-                b'server',
-                b'gunicorn/19.9.0'
-            ),
-            (
-                b'access-control-allow-origin',
-                b'*'
-            ),
-            (
-                b'access-control-allow-credentials',
-                b'true'
-            )
+            (b'date', b'Sat, 19 Sep 2020 13:40:34 GMT'),
+            (b'content-type', b'application/json'),
+            (b'content-length', b'426'),
+            (b'server', b'gunicorn/19.9.0'),
+            (b'access-control-allow-origin', b'*'),
+            (b'access-control-allow-credentials', b'true'),
         ),
         'http_version': b'HTTP/2.0',
         'reason': b'',
         'status_code': 200,
         'timestamp_end': 1600522834.1649642,
         'timestamp_start': 1600522834.159654,
-        'trailers': None
+        'trailers': None,
     },
     'server_conn': {
-        'address': (
-            'httpbin.org',
-            443
-        ),
+        'address': ('httpbin.org', 443),
         'alpn_proto_negotiated': b'h2',
         'cert': b'-----BEGIN CERTIFICATE-----\nMIIFbjCCBFagAwIBAgIQC6tW9S/J9yHIw1v8WOnMPDANBgkqhkiG9w0BAQsFADBG\nMQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRUwEwYDVQQLEwxTZXJ2ZXIg\nQ0EgMUIxDzANBgNVBAMTBkFtYXpvbjAeFw0yMDAxMTgwMDAwMDBaFw0yMTAyMTgx\nMjAwMDBaMBYxFDASBgNVBAMTC2h0dHBiaW4ub3JnMIIBIjANBgkqhkiG9w0BAQEF\nAAOCAQ8AMIIBCgKCAQEApFxnGvqYGUel320/nRE281GA6WAOVwY+Npl79AIz45bH\nXcxNu+LeMEuGBvrl2EuccQJGXpCY8+sCzFRmcCZsMtTzUdj6R/QbWR7OFjf6Z6w1\nAiKccc7iKlRUF/tWAuoLr1b6L9+JfAkJAUL35VV7/vIs9IZ8uWJDhEB2wU6rRZO+\n2RBvHGM7oeBNda1/maukjLNYmJ+pxSnrsRTMh3dHUCxZ47h2UZhj2SWCPlW+SMsY\nNM/JkURnzSy0lgq/woVeM5g4nOpWuljO1scJ0ZRbR3I+3JveGEd3sQi8e6HkWFtI\nmGklhirXxE/t86GP86s+XbwnABIML12h09M3mTJqEwIDAQABo4IChjCCAoIwHwYD\nVR0jBBgwFoAUWaRmBlKge5WSPKOUByeWdFv5PdAwHQYDVR0OBBYEFE1H1xvaOuX7\n0DFAys411lS5yO+lMCUGA1UdEQQeMByCC2h0dHBiaW4ub3Jngg0qLmh0dHBiaW4u\nb3JnMA4GA1UdDwEB/wQEAwIFoDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUH\nAwIwOwYDVR0fBDQwMjAwoC6gLIYqaHR0cDovL2NybC5zY2ExYi5hbWF6b250cnVz\ndC5jb20vc2NhMWIuY3JsMCAGA1UdIAQZMBcwCwYJYIZIAYb9bAECMAgGBmeBDAEC\nATB1BggrBgEFBQcBAQRpMGcwLQYIKwYBBQUHMAGGIWh0dHA6Ly9vY3NwLnNjYTFi\nLmFtYXpvbnRydXN0LmNvbTA2BggrBgEFBQcwAoYqaHR0cDovL2NydC5zY2ExYi5h\nbWF6b250cnVzdC5jb20vc2NhMWIuY3J0MAwGA1UdEwEB/wQCMAAwggEEBgorBgEE\nAdZ5AgQCBIH1BIHyAPAAdgDuS723dc5guuFCaR+r4Z5mow9+X7By2IMAxHuJeqj9\nywAAAW+2QhJbAAAEAwBHMEUCIQCBAIJ4tACBrdHwB4ZnGIGTy3/9FxuZ9GIoHgfX\n5RjefQIgeXY+x7oWQmIShXCrBSdqeTYXrsxQcWE6ZpAyQxcsdUUAdgCHdb/nWXz4\njEOZX73zbv9WjUdWNv9KtWDBtOr/XqCDDwAAAW+2QhKqAAAEAwBHMEUCIBDMYim2\nsF8eHpW1Z7/yQ1liTwa8IRSjidBd9ZVIwe6mAiEA7DPOTaRgc/cH3OzIGSu6dLae\ne5F/YRkmC9TikWiWTC8wDQYJKoZIhvcNAQELBQADggEBAIIERQYarXyjBoi2yjhr\n7WTjbsPLTUSUFVK2f+qckuDJfoX9bW1PLShve5R8WWgIBu4eZYyUDS+BzXXSV2wg\nNscAL9TkxobI/N0HiI5iGtJuI8dVIsFSRMG9IWRz96/pqRcTMz5GlIhAurB3aR+S\nMnwAYsrNBHG+rqgUwNVn0h2XoVJe3VxrV2QwTH5kzBwG/Ju1+Khqkvs+9/M3UrJg\nqPGwissH0W8HgYWhKVISkN2ui55RgbHXQHYDX0uYgGK6iRMxHHlOR1vOqRgEvVGF\n5g8CcK3EzritKaHkD6bf0pnSE/E7cjKXzgB4l+58dsNcIVo9YgID4xYGS6paetso\nXHE=\n-----END CERTIFICATE-----\n',
         'id': '2cfaddb6-49d2-42c9-a427-a97a02e49584',
-        'ip_address': (
-            '35.172.162.144',
-            443
-        ),
+        'ip_address': ('35.172.162.144', 443),
         'sni': 'httpbin.org',
-        'source_address': (
-            '192.168.88.227',
-            64257
-        ),
+        'source_address': ('192.168.88.227', 64257),
         'timestamp_end': None,
         'timestamp_start': 1600522833.459318,
         'timestamp_tcp_setup': 1600522833.594885,
         'timestamp_tls_setup': 1600522833.86449,
         'tls_established': True,
         'tls_version': 'TLSv1.2',
-        'via': None
+        'via': None,
     },
     'type': 'http',
-    'version': 9
+    'version': 9,
 }
 
 snapshots['test_transform_body[Phase.RESPONSE] 1'] = {
     'client_conn': {
-        'address': (
-            '::1',
-            64256,
-            0,
-            0
-        ),
+        'address': ('::1', 64256, 0, 0),
         'alpn_proto_negotiated': b'h2',
         'cipher_name': 'ECDHE-RSA-AES128-GCM-SHA256',
         'clientcert': None,
@@ -171,61 +109,33 @@ snapshots['test_transform_body[Phase.RESPONSE] 1'] = {
         'timestamp_tls_setup': 1600522833.9239712,
         'tls_established': True,
         'tls_extensions': [
-            (
-                0,
-                b'\x00\x0e\x00\x00\x0bhttpbin.org'
-            ),
-            (
-                11,
-                b'\x01\x00'
-            ),
-            (
-                10,
-                b'\x00\x06\x00\x1d\x00\x17\x00\x18'
-            ),
+            (0, b'\x00\x0e\x00\x00\x0bhttpbin.org'),
+            (11, b'\x01\x00'),
+            (10, b'\x00\x06\x00\x1d\x00\x17\x00\x18'),
             (
                 13,
-                b'\x00\x1a\x06\x01\x06\x03\xef\xef\x05\x01\x05\x03\x04\x01\x04\x03\xee\xee\xed\xed\x03\x01\x03\x03\x02\x01\x02\x03'
+                b'\x00\x1a\x06\x01\x06\x03\xef\xef\x05\x01\x05\x03\x04\x01\x04\x03\xee\xee\xed\xed\x03\x01\x03\x03\x02\x01\x02\x03',
             ),
-            (
-                16,
-                b'\x00\x0c\x02h2\x08http/1.1'
-            )
+            (16, b'\x00\x0c\x02h2\x08http/1.1'),
         ],
-        'tls_version': 'TLSv1.2'
+        'tls_version': 'TLSv1.2',
     },
     'error': None,
     'id': '805b2a13-c921-48f4-85c4-dbceaea21fb4',
     'intercepted': False,
     'is_replay': None,
     'marked': False,
-    'metadata': {
-    },
+    'metadata': {},
     'mode': 'regular',
     'request': {
         'authority': b'httpbin.org',
         'content': b'{"foo": "bar"}',
         'headers': (
-            (
-                b'user-agent',
-                b'curl/7.64.1'
-            ),
-            (
-                b'accept',
-                b'*/*'
-            ),
-            (
-                b'content-type',
-                b'application/json'
-            ),
-            (
-                b'content-length',
-                b'14'
-            ),
-            (
-                b'vgs-client',
-                b'vgs-collect'
-            )
+            (b'user-agent', b'curl/7.64.1'),
+            (b'accept', b'*/*'),
+            (b'content-type', b'application/json'),
+            (b'content-length', b'14'),
+            (b'vgs-client', b'vgs-collect'),
         ),
         'host': 'httpbin.org',
         'http_version': b'HTTP/2.0',
@@ -235,68 +145,41 @@ snapshots['test_transform_body[Phase.RESPONSE] 1'] = {
         'scheme': b'https',
         'timestamp_end': 1600522833.936801,
         'timestamp_start': 1600522833.932597,
-        'trailers': None
+        'trailers': None,
     },
     'response': {
         'content': b'{"args": {}, "data": "{\\"foo\\": \\"bar\\"}", "files": {}, "form": {}, "headers": {"Accept": "*/*", "Content-Length": "14", "Content-Type": "application/json", "Host": "httpbin.org", "User-Agent": "curl/7.64.1", "X-Amzn-Trace-Id": "Root=1-5f660a52-406ee7a82be72f6c58b5ba7c"}, "json": {"foo": "bar"}, "origin": "185.205.44.203", "url": "https://httpbin.org/post"}',
         'headers': (
-            (
-                b'date',
-                b'Sat, 19 Sep 2020 13:40:34 GMT'
-            ),
-            (
-                b'content-type',
-                b'application/json'
-            ),
-            (
-                b'content-length',
-                b'359'
-            ),
-            (
-                b'server',
-                b'gunicorn/19.9.0'
-            ),
-            (
-                b'access-control-allow-origin',
-                b'*'
-            ),
-            (
-                b'access-control-allow-credentials',
-                b'true'
-            )
+            (b'date', b'Sat, 19 Sep 2020 13:40:34 GMT'),
+            (b'content-type', b'application/json'),
+            (b'content-length', b'359'),
+            (b'server', b'gunicorn/19.9.0'),
+            (b'access-control-allow-origin', b'*'),
+            (b'access-control-allow-credentials', b'true'),
         ),
         'http_version': b'HTTP/2.0',
         'reason': b'',
         'status_code': 200,
         'timestamp_end': 1600522834.1649642,
         'timestamp_start': 1600522834.159654,
-        'trailers': None
+        'trailers': None,
     },
     'server_conn': {
-        'address': (
-            'httpbin.org',
-            443
-        ),
+        'address': ('httpbin.org', 443),
         'alpn_proto_negotiated': b'h2',
         'cert': b'-----BEGIN CERTIFICATE-----\nMIIFbjCCBFagAwIBAgIQC6tW9S/J9yHIw1v8WOnMPDANBgkqhkiG9w0BAQsFADBG\nMQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRUwEwYDVQQLEwxTZXJ2ZXIg\nQ0EgMUIxDzANBgNVBAMTBkFtYXpvbjAeFw0yMDAxMTgwMDAwMDBaFw0yMTAyMTgx\nMjAwMDBaMBYxFDASBgNVBAMTC2h0dHBiaW4ub3JnMIIBIjANBgkqhkiG9w0BAQEF\nAAOCAQ8AMIIBCgKCAQEApFxnGvqYGUel320/nRE281GA6WAOVwY+Npl79AIz45bH\nXcxNu+LeMEuGBvrl2EuccQJGXpCY8+sCzFRmcCZsMtTzUdj6R/QbWR7OFjf6Z6w1\nAiKccc7iKlRUF/tWAuoLr1b6L9+JfAkJAUL35VV7/vIs9IZ8uWJDhEB2wU6rRZO+\n2RBvHGM7oeBNda1/maukjLNYmJ+pxSnrsRTMh3dHUCxZ47h2UZhj2SWCPlW+SMsY\nNM/JkURnzSy0lgq/woVeM5g4nOpWuljO1scJ0ZRbR3I+3JveGEd3sQi8e6HkWFtI\nmGklhirXxE/t86GP86s+XbwnABIML12h09M3mTJqEwIDAQABo4IChjCCAoIwHwYD\nVR0jBBgwFoAUWaRmBlKge5WSPKOUByeWdFv5PdAwHQYDVR0OBBYEFE1H1xvaOuX7\n0DFAys411lS5yO+lMCUGA1UdEQQeMByCC2h0dHBiaW4ub3Jngg0qLmh0dHBiaW4u\nb3JnMA4GA1UdDwEB/wQEAwIFoDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUH\nAwIwOwYDVR0fBDQwMjAwoC6gLIYqaHR0cDovL2NybC5zY2ExYi5hbWF6b250cnVz\ndC5jb20vc2NhMWIuY3JsMCAGA1UdIAQZMBcwCwYJYIZIAYb9bAECMAgGBmeBDAEC\nATB1BggrBgEFBQcBAQRpMGcwLQYIKwYBBQUHMAGGIWh0dHA6Ly9vY3NwLnNjYTFi\nLmFtYXpvbnRydXN0LmNvbTA2BggrBgEFBQcwAoYqaHR0cDovL2NydC5zY2ExYi5h\nbWF6b250cnVzdC5jb20vc2NhMWIuY3J0MAwGA1UdEwEB/wQCMAAwggEEBgorBgEE\nAdZ5AgQCBIH1BIHyAPAAdgDuS723dc5guuFCaR+r4Z5mow9+X7By2IMAxHuJeqj9\nywAAAW+2QhJbAAAEAwBHMEUCIQCBAIJ4tACBrdHwB4ZnGIGTy3/9FxuZ9GIoHgfX\n5RjefQIgeXY+x7oWQmIShXCrBSdqeTYXrsxQcWE6ZpAyQxcsdUUAdgCHdb/nWXz4\njEOZX73zbv9WjUdWNv9KtWDBtOr/XqCDDwAAAW+2QhKqAAAEAwBHMEUCIBDMYim2\nsF8eHpW1Z7/yQ1liTwa8IRSjidBd9ZVIwe6mAiEA7DPOTaRgc/cH3OzIGSu6dLae\ne5F/YRkmC9TikWiWTC8wDQYJKoZIhvcNAQELBQADggEBAIIERQYarXyjBoi2yjhr\n7WTjbsPLTUSUFVK2f+qckuDJfoX9bW1PLShve5R8WWgIBu4eZYyUDS+BzXXSV2wg\nNscAL9TkxobI/N0HiI5iGtJuI8dVIsFSRMG9IWRz96/pqRcTMz5GlIhAurB3aR+S\nMnwAYsrNBHG+rqgUwNVn0h2XoVJe3VxrV2QwTH5kzBwG/Ju1+Khqkvs+9/M3UrJg\nqPGwissH0W8HgYWhKVISkN2ui55RgbHXQHYDX0uYgGK6iRMxHHlOR1vOqRgEvVGF\n5g8CcK3EzritKaHkD6bf0pnSE/E7cjKXzgB4l+58dsNcIVo9YgID4xYGS6paetso\nXHE=\n-----END CERTIFICATE-----\n',
         'id': '2cfaddb6-49d2-42c9-a427-a97a02e49584',
-        'ip_address': (
-            '35.172.162.144',
-            443
-        ),
+        'ip_address': ('35.172.162.144', 443),
         'sni': 'httpbin.org',
-        'source_address': (
-            '192.168.88.227',
-            64257
-        ),
+        'source_address': ('192.168.88.227', 64257),
         'timestamp_end': None,
         'timestamp_start': 1600522833.459318,
         'timestamp_tcp_setup': 1600522833.594885,
         'timestamp_tls_setup': 1600522833.86449,
         'tls_established': True,
         'tls_version': 'TLSv1.2',
-        'via': None
+        'via': None,
     },
     'type': 'http',
-    'version': 9
+    'version': 9,
 }

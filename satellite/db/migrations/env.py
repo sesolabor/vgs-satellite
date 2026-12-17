@@ -11,7 +11,8 @@ alembic_cfg = context.config
 
 engine = db.get_engine()
 if engine is None:
-    # Picks the DB the way the app does, from the environment and config file.
+    # Picks the DB from the environment and the default config file, with the
+    # app's priority rule.
     sat_config = sat_configure()
     db.configure(sat_config.db_path, sat_config.db_url)
     fileConfig(alembic_cfg.config_file_name)

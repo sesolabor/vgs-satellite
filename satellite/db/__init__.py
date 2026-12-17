@@ -8,7 +8,6 @@ from alembic.config import Config
 from alembic.util.exc import CommandError
 from sqlalchemy import create_engine
 from sqlalchemy import event
-from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.session import Session
@@ -159,15 +158,16 @@ def _init_lock():
     if _engine.url.get_backend_name() != 'postgresql':
         yield
         return
-    with _engine.connect() as connection:
-        connection.execute(text('SELECT pg_advisory_lock(:key)'), key=_INIT_LOCK_KEY)
+    # The lock is held by the session, not by a transaction. Autocommit keeps
+    # the session out of a transaction, so the server does not end it for
+    # sitting idle in one while the other steps run.
+    connection = _engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+    with connection:
+        connection.execute(_INIT_LOCK_SQL.format(function='pg_advisory_lock'))
         try:
             yield
         finally:
-            # Rolling the connection back does not release the lock.
-            connection.execute(
-                text('SELECT pg_advisory_unlock(:key)'), key=_INIT_LOCK_KEY
-            )
+            connection.execute(_INIT_LOCK_SQL.format(function='pg_advisory_unlock'))
 
 
 def update_model(model: Base, data: dict, exclude_fields=None):
@@ -183,9 +183,13 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record):
     cursor.close()
 
 
-# Postgres advisory locks are keyed by a number. Any fixed number works; this
-# one is unlikely to be used by anything else in the same DB.
-_INIT_LOCK_KEY = 0x5A7E_0001
+# Postgres advisory locks hold for a whole DB and are keyed by two numbers.
+# The first is a fixed number unlikely to be used by anything else; the second
+# is the schema new tables go to, so Satellites that keep their tables in
+# different schemas of one DB do not wait for each other.
+_INIT_LOCK_SQL = (
+    "SELECT {function}(1518206977, hashtext(coalesce(current_schema(), '')))"
+)
 
 _engine = None
 _Session = None

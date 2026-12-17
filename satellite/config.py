@@ -73,6 +73,8 @@ def configure(config_path: str = None, **kwargs):
         raise InvalidConfigError(errors)
 
     config = SatelliteConfig(**schema.dump(params))
+    if not config.db_url and Path(config.db_path).is_dir():
+        raise InvalidConfigError(f'The DB path {config.db_path} is a directory.')
     if config.public and not (config.api_username and config.api_password):
         raise InvalidConfigError(
             'An API username and password (SATELLITE_API_USERNAME and '

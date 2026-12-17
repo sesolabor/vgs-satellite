@@ -70,3 +70,18 @@ def test_filters_keep_the_order_they_were_saved_in():
         'filter-b',
         'filter-d',
     ]
+
+
+def test_filters_with_the_same_position_keep_their_order():
+    # Two instances editing one route at once can store this.
+    route_manager.replace([_route_data('route', ['filter-z', 'filter-a'])])
+    session = get_session()
+    session.commit()
+    session.execute("UPDATE rule_entries SET position = 0 WHERE route_id = 'route'")
+    session.execute("UPDATE rule_entries SET targets = '[]' WHERE id = 'filter-a'")
+    session.commit()
+    session.expire_all()
+
+    filters = route_manager.get('route').rule_entries_list
+
+    assert _ids(filters) == ['filter-a', 'filter-z']

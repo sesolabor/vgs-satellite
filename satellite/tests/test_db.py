@@ -6,13 +6,16 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, text
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine.url import make_url
 
 from satellite import db
 from satellite.db.models import Base
 from satellite.routes import manager as route_manager
-from .conftest import postgres_url
+from .conftest import POSTGRES_URL, postgres_url
 
 
 @pytest.fixture(autouse=True)
@@ -33,10 +36,16 @@ def restore_engine(monkeypatch):
 
 
 @pytest.fixture(params=['sqlite', 'postgresql'])
-def empty_db_url(request, tmp_path):
+def db_urls(request, tmp_path):
+    """Returns the URL to make a DB's tables with and the URL the app uses.
+
+    On Postgres the tables go to the second schema on the app's search path.
+    """
     if request.param == 'sqlite':
-        return f'sqlite:///{tmp_path / "db.sqlite"}'
-    return postgres_url(request.getfixturevalue('postgres_schemas')('empty'))
+        url = f'sqlite:///{tmp_path / "db.sqlite"}'
+        return url, url
+    first, second = request.getfixturevalue('postgres_schemas')('first', 'second')
+    return postgres_url([second]), postgres_url([first, second])
 
 
 def test_db_path_without_db_url(tmp_path):
@@ -133,54 +142,98 @@ def test_existing_db_is_upgraded(tmp_path):
     assert _version(engine) == HEAD
 
 
-def test_db_at_first_revision_is_upgraded(tmp_path):
+def _columns(engine, table):
+    # Finds the table on the search path, wherever create_all() put it.
+    return set(engine.execute(f'SELECT * FROM {table} LIMIT 0').keys())
+
+
+def test_db_at_first_revision_is_upgraded(db_urls):
+    setup_url, url = db_urls
     # The tables as they were at the first revision, before the migrations
     # that add columns to them and then drop them.
-    engine = _make_db_at_revision(_sqlite_url(tmp_path / 'db.sqlite'), 'a11347ab93be')
+    engine = _make_db_at_revision(setup_url, 'a11347ab93be')
     for table in ['aliases', 'rule_entries']:
         engine.execute(f'DROP TABLE {table}')
         engine.execute(f'CREATE TABLE {table} (id VARCHAR PRIMARY KEY)')
+    db.configure(None, url)
+    engine = db.get_engine()
 
     db.init()
 
     assert _version(engine) == HEAD
-    columns = {column['name'] for column in inspect(engine).get_columns('aliases')}
-    assert {'expires_at', 'public_alias'} <= columns
-    columns = {column['name'] for column in inspect(engine).get_columns('rule_entries')}
-    assert {'operations', 'transformer_config_map'} <= columns
+    assert {'expires_at', 'public_alias'} <= _columns(engine, 'aliases')
+    assert {'operations', 'transformer_config_map', 'position'} <= _columns(
+        engine, 'rule_entries'
+    )
 
 
-def test_existing_routes_keep_their_order(empty_db_url):
+def test_existing_routes_keep_their_order(db_urls):
+    setup_url, url = db_urls
     # A DB from before routes and filters had a position. Rows created in the
-    # same instant were returned in the order they were stored.
-    engine = _make_db_at_revision(empty_db_url, '3f0c1b2a9d4e')
-    created_at = datetime(2020, 11, 11)
-    for route_id in ['route-b', 'route-a', 'route-c']:
+    # same instant were returned in the order they were stored. Alternating
+    # times make Postgres sort tied rows out of that order unless told to.
+    engine = _make_db_at_revision(setup_url, '3f0c1b2a9d4e')
+    earlier, later = datetime(2020, 11, 11), datetime(2020, 11, 12)
+    route_ids = [f'route-{n}' for n in range(10)]
+    filter_ids = [f'filter-{n}' for n in range(10)]
+    for n, route_id in enumerate(route_ids):
         engine.execute(
             text('INSERT INTO rule_chains (id, created_at) VALUES (:id, :created_at)'),
             id=route_id,
-            created_at=created_at,
+            created_at=earlier if n % 2 else later,
         )
-    for filter_id in ['filter-z', 'filter-x', 'filter-y']:
+    for n, filter_id in enumerate(filter_ids):
         engine.execute(
             text(
                 'INSERT INTO rule_entries (id, created_at, route_id) '
-                "VALUES (:id, :created_at, 'route-a')"
+                "VALUES (:id, :created_at, 'route-1')"
             ),
             id=filter_id,
-            created_at=created_at,
+            created_at=earlier if n % 2 else later,
         )
+    db.configure(None, url)
+    engine = db.get_engine()
 
     db.init()
 
     assert _version(engine) == HEAD
     routes = route_manager.get_all()
-    assert [route.id for route in routes] == ['route-b', 'route-a', 'route-c']
-    assert [fltr.id for fltr in routes[1].rule_entries_list] == [
-        'filter-z',
-        'filter-x',
-        'filter-y',
-    ]
+    assert [route.id for route in routes] == route_ids[1::2] + route_ids[0::2]
+    assert [fltr.id for fltr in routes[0].rule_entries_list] == (
+        filter_ids[1::2] + filter_ids[0::2]
+    )
+
+
+def test_downgrade_keeps_routes_and_filters(db_urls):
+    _, url = db_urls
+    db.configure(None, url)
+    engine = db.get_engine()
+    db.init()
+    engine.execute("INSERT INTO rule_chains (id, position) VALUES ('route', 0)")
+    for position in range(3):
+        engine.execute(
+            text(
+                'INSERT INTO rule_entries (id, route_id, position) '
+                "VALUES (:id, 'route', :position)"
+            ),
+            id=f'filter-{position}',
+            position=position,
+        )
+
+    command.downgrade(_alembic_config(), '3f0c1b2a9d4e')
+
+    assert _version(engine) == '3f0c1b2a9d4e'
+    assert engine.execute('SELECT count(*) FROM rule_chains').scalar() == 1
+    assert engine.execute('SELECT count(*) FROM rule_entries').scalar() == 3
+    assert 'position' not in _columns(engine, 'rule_chains')
+
+
+def _alembic_config():
+    config = Config()
+    config.set_main_option(
+        'script_location', str(Path(db.__file__).parent / 'migrations')
+    )
+    return config
 
 
 def test_migrations_find_tables_on_the_whole_search_path(postgres_schemas):
@@ -233,3 +286,50 @@ def test_instances_starting_together_on_an_empty_db(postgres_schemas):
     assert [instance.returncode for instance in instances] == [0] * 4, outputs
     db.configure(None, url)
     assert _version(db.get_engine()) == HEAD
+
+
+def test_init_keeps_its_lock_while_the_server_ends_idle_transactions(
+    postgres_schemas, monkeypatch
+):
+    url = make_url(postgres_url(postgres_schemas('empty')))
+    url.query['options'] += ' -cidle_in_transaction_session_timeout=500'
+    db.configure(None, str(url))
+    observer = create_engine(POSTGRES_URL)
+    lock_counts = []
+    stamp = command.stamp
+
+    def slow_stamp(*args, **kwargs):
+        time.sleep(1.5)
+        lock_counts.append(
+            observer.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                'AND classid = 1518206977 AND objsubid = 2'
+            ).scalar()
+        )
+        return stamp(*args, **kwargs)
+
+    monkeypatch.setattr(command, 'stamp', slow_stamp)
+
+    db.init()
+
+    observer.dispose()
+    assert lock_counts == [1]
+    assert _version(db.get_engine()) == HEAD
+
+
+def test_init_does_not_wait_for_a_satellite_in_another_schema(postgres_schemas):
+    mine, other = postgres_schemas('mine', 'other')
+    other_engine = create_engine(postgres_url([other]))
+    url = make_url(postgres_url([mine]))
+    # Fail instead of hanging if init waits for the other schema's lock.
+    url.query['options'] += ' -cstatement_timeout=3000'
+    db.configure(None, str(url))
+    with other_engine.connect() as other_connection:
+        other_connection.execute(
+            "SELECT pg_advisory_lock(1518206977, hashtext(current_schema()))"
+        )
+
+        db.init()
+
+        assert _version(db.get_engine()) == HEAD
+    other_engine.dispose()

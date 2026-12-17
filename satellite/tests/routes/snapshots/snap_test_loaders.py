@@ -18,8 +18,7 @@ snapshots['test_load_from_yaml_ok 1'] = [
                 'protocol': 'http',
                 'rule_entries_list': [
                     {
-                        'classifiers': {
-                        },
+                        'classifiers': {},
                         'expression_snapshot': {
                             'condition': 'AND',
                             'expression': None,
@@ -30,11 +29,9 @@ snapshots['test_load_from_yaml_ok 1'] = [
                                         'field': 'PathInfo',
                                         'operator': 'matches',
                                         'type': 'string',
-                                        'values': [
-                                            '/post'
-                                        ]
+                                        'values': ['/post'],
                                     },
-                                    'rules': None
+                                    'rules': None,
                                 },
                                 {
                                     'condition': None,
@@ -42,35 +39,32 @@ snapshots['test_load_from_yaml_ok 1'] = [
                                         'field': 'ContentType',
                                         'operator': 'equals',
                                         'type': 'string',
-                                        'values': [
-                                            'application/json'
-                                        ]
+                                        'values': ['application/json'],
                                     },
-                                    'rules': None
-                                }
-                            ]
+                                    'rules': None,
+                                },
+                            ],
                         },
                         'id': 'e38880f1-9a9c-4268-a801-abb233706c47',
                         'operation': GenericRepr("<Operation.ENRICH: 'ENRICH'>"),
                         'operations': None,
                         'phase': GenericRepr("<Phase.REQUEST: 'REQUEST'>"),
-                        'public_token_generator': GenericRepr("<AliasGeneratorType.UUID: 'UUID'>"),
-                        'targets': [
-                            'body'
-                        ],
-                        'token_manager': GenericRepr("<AliasStoreType.PERSISTENT: 'PERSISTENT'>"),
-                        'transformer': GenericRepr("<TransformerType.JSON_PATH: 'JSON_PATH'>"),
-                        'transformer_config': [
-                            '$.account_number'
-                        ],
-                        'transformer_config_map': None
+                        'public_token_generator': GenericRepr(
+                            "<AliasGeneratorType.UUID: 'UUID'>"
+                        ),
+                        'targets': ['body'],
+                        'token_manager': GenericRepr(
+                            "<AliasStoreType.PERSISTENT: 'PERSISTENT'>"
+                        ),
+                        'transformer': GenericRepr(
+                            "<TransformerType.JSON_PATH: 'JSON_PATH'>"
+                        ),
+                        'transformer_config': ['$.account_number'],
+                        'transformer_config_map': None,
                     }
                 ],
                 'source_endpoint': '*',
-                'tags': {
-                    'name': 'royal-blue-hexagon',
-                    'source': 'RouteContainer'
-                }
+                'tags': {'name': 'royal-blue-hexagon', 'source': 'RouteContainer'},
             },
             {
                 'destination_override_endpoint': 'https://httpbin.org',
@@ -80,8 +74,7 @@ snapshots['test_load_from_yaml_ok 1'] = [
                 'protocol': 'http',
                 'rule_entries_list': [
                     {
-                        'classifiers': {
-                        },
+                        'classifiers': {},
                         'expression_snapshot': {
                             'condition': 'AND',
                             'expression': None,
@@ -92,11 +85,9 @@ snapshots['test_load_from_yaml_ok 1'] = [
                                         'field': 'PathInfo',
                                         'operator': 'matches',
                                         'type': 'string',
-                                        'values': [
-                                            '/post'
-                                        ]
+                                        'values': ['/post'],
                                     },
-                                    'rules': None
+                                    'rules': None,
                                 },
                                 {
                                     'condition': None,
@@ -104,38 +95,37 @@ snapshots['test_load_from_yaml_ok 1'] = [
                                         'field': 'ContentType',
                                         'operator': 'equals',
                                         'type': 'string',
-                                        'values': [
-                                            'application/json'
-                                        ]
+                                        'values': ['application/json'],
                                     },
-                                    'rules': None
-                                }
-                            ]
+                                    'rules': None,
+                                },
+                            ],
                         },
                         'id': 'a88cd74f-90c3-41c9-b353-5edbfb1cd03d',
                         'operation': GenericRepr("<Operation.REDACT: 'REDACT'>"),
                         'operations': None,
                         'phase': GenericRepr("<Phase.REQUEST: 'REQUEST'>"),
-                        'public_token_generator': GenericRepr("<AliasGeneratorType.UUID: 'UUID'>"),
-                        'targets': [
-                            'body'
-                        ],
-                        'token_manager': GenericRepr("<AliasStoreType.PERSISTENT: 'PERSISTENT'>"),
-                        'transformer': GenericRepr("<TransformerType.JSON_PATH: 'JSON_PATH'>"),
-                        'transformer_config': [
-                            '$.account_number'
-                        ],
-                        'transformer_config_map': None
+                        'public_token_generator': GenericRepr(
+                            "<AliasGeneratorType.UUID: 'UUID'>"
+                        ),
+                        'targets': ['body'],
+                        'token_manager': GenericRepr(
+                            "<AliasStoreType.PERSISTENT: 'PERSISTENT'>"
+                        ),
+                        'transformer': GenericRepr(
+                            "<TransformerType.JSON_PATH: 'JSON_PATH'>"
+                        ),
+                        'transformer_config': ['$.account_number'],
+                        'transformer_config_map': None,
                     }
                 ],
                 'source_endpoint': '*',
                 'tags': {
                     'name': 'echo.apps.verygood.systems-lemon-chiffon-rhombus',
-                    'source': 'RouteContainer'
-                }
-            }
-        ]
-    ,),
-    {
-    }
+                    'source': 'RouteContainer',
+                },
+            },
+        ],
+    ),
+    {},
 ]
