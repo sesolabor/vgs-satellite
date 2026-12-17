@@ -492,6 +492,30 @@ def test_request_with_a_null_value_is_forwarded(route_to):
     assert json.loads(flow.request.content) == body
 
 
+@pytest.mark.parametrize(
+    'phase, make_flow',
+    [(Phase.REQUEST, _incoming_request), (Phase.RESPONSE, _upstream_response)],
+)
+def test_refusal_of_a_head_request_has_no_body(
+    route_to,
+    monkeypatch,
+    phase,
+    make_flow,
+):
+    route_to()
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(side_effect=_database_down()),
+    )
+    flow = make_flow({})
+    flow.request.method = 'HEAD'
+
+    getattr(VaultFlows(), phase.value.lower())(flow)
+
+    assert flow.response.status_code == 502
+    assert flow.response.content == b''
+
+
 def test_request_is_refused_when_logging_fails(route_to, monkeypatch):
     route_to()
     monkeypatch.setattr(

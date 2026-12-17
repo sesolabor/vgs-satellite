@@ -45,7 +45,9 @@ class VaultFlows:
             # Forwarding the request would pass on the values it was meant to
             # tokenize. A response set here makes mitmproxy skip the upstream.
             # Set it before logging, in case logging fails too.
-            flow.response = _error_response('Satellite could not tokenize this request')
+            flow.response = _error_response(
+                flow, 'Satellite could not tokenize this request'
+            )
             flow.response_raw = flow.response.copy()
             flow.metadata[_REFUSED] = True
             _log_failure(flow, Phase.REQUEST, exc)
@@ -90,7 +92,9 @@ class VaultFlows:
 
         except (Exception, RedactFailed, RevealFailed) as exc:
             # The body may be half processed, so none of it goes back.
-            flow.response = _error_response('Satellite could not reveal this response')
+            flow.response = _error_response(
+                flow, 'Satellite could not reveal this response'
+            )
             _log_failure(flow, Phase.RESPONSE, exc)
 
         finally:
@@ -135,12 +139,14 @@ class VaultFlows:
         phase_obj.match_details = match_details
 
 
-def _error_response(message: str) -> HTTPResponse:
-    return HTTPResponse.make(
-        502,
-        json.dumps({'errors': [{'message': message}]}),
-        {'Content-Type': 'application/json'},
-    )
+def _error_response(flow: HTTPFlow, message: str) -> HTTPResponse:
+    # mitmproxy sends a response's body whatever the method, and a client
+    # that sent HEAD would read one as the start of the next response.
+    if flow.request.method == 'HEAD':
+        body = b''
+    else:
+        body = json.dumps({'errors': [{'message': message}]})
+    return HTTPResponse.make(502, body, {'Content-Type': 'application/json'})
 
 
 def _log_failure(flow: HTTPFlow, phase: Phase, exc: BaseException):
