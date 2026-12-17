@@ -6,6 +6,7 @@ from freezegun import freeze_time
 from sqlalchemy.exc import OperationalError
 
 from satellite import audit_logs
+from satellite.aliases import AliasGeneratorType
 from satellite.audit_logs import records
 from satellite.ctx import ProxyContext
 from satellite.proxy import ProxyMode
@@ -473,6 +474,22 @@ def test_request_is_refused_when_saving_the_alias_fails(
     assert 'Raised while handling: ValueError' in caplog.text
     assert OTHER_SSN not in caplog.text
     assert 'connection lost' not in caplog.text  # No messages at all.
+
+
+def test_request_with_a_null_value_is_forwarded(route_to):
+    route_to(
+        RuleEntryFactory(
+            transformer_config=['$.card_number'],
+            public_token_generator=AliasGeneratorType.FPE_SIX_T_FOUR,
+        )
+    )
+    body = {'card_number': None, 'name': 'Ann'}
+    flow = _incoming_request(body)
+
+    VaultFlows().request(flow)
+
+    assert flow.response is None
+    assert json.loads(flow.request.content) == body
 
 
 def test_request_is_refused_when_logging_fails(route_to, monkeypatch):

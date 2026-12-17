@@ -15,6 +15,8 @@ class JsonTransformer(Transformer):
             # keys that contain dots, and they are not hashable.
             updated_paths = []
             for match in parse(expression).find(payload_json):
+                if match.value is None:
+                    continue  # A null holds nothing to redact or reveal.
                 path = match.full_path
                 if not any(path == done for done in updated_paths):
                     updated_paths.append(path)
