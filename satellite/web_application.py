@@ -117,11 +117,16 @@ class _AnyMethod:
 class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
     """Passes a request to the reverse proxy and its response back as is."""
 
+    # Tornado answers 405 to a method outside SUPPORTED_METHODS, and once
+    # prepare() has finished the request it calls no handler method, so every
+    # method is proxied, whatever its name.
+    SUPPORTED_METHODS = _AnyMethod()
+
     def initialize(self, reverse_proxy_port: int, http_client: AsyncHTTPClient):
         self._reverse_proxy_port = reverse_proxy_port
         self._http_client = http_client
 
-    async def _proxy(self):
+    async def prepare(self):
         request = self.request
         try:
             response = await self._http_client.fetch(
@@ -159,18 +164,6 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
 
     def compute_etag(self):
         return None  # Only the upstream's own ETag is passed through.
-
-    # Tornado answers 405 to a method outside SUPPORTED_METHODS and otherwise
-    # calls the handler's method of that name, so every method is proxied:
-    # the usual ones by name, any other through __getattr__.
-    SUPPORTED_METHODS = _AnyMethod()
-    delete = get = head = options = patch = post = put = _proxy
-
-    def __getattr__(self, name: str):
-        request = self.__dict__.get('request')
-        if request and name == request.method.lower():
-            return self._proxy
-        raise AttributeError(name)
 
 
 def _end_to_end_headers(headers: HTTPHeaders) -> List[Tuple[str, str]]:

@@ -51,7 +51,7 @@ ROUTE_ENTRY = """    - classifiers: {{}}
       id_selector: null
       operation: {operation}
       operations: null
-      phase: REQUEST
+      phase: {phase}
       public_token_generator: UUID
       targets: [body]
       token_manager: PERSISTENT
@@ -61,25 +61,22 @@ ROUTE_ENTRY = """    - classifiers: {{}}
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
-    """Echoes the request body, or answers with the status asked for."""
+    """Echoes the request body, with the status asked for in X-Answer."""
 
     received_bodies = []
 
     def do_GET(self):
         self._respond(200, b'hello')
 
-    def do_PROPFIND(self):
-        self._respond(207, b'propfind')
+    def _answer_with_method(self):
+        self._respond(207, self.command.encode())
+
+    do_FINISH = do_FLUSH = do_PROPFIND = do_WRITE = _answer_with_method
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.received_bodies.append(body)
-        if self.headers.get('X-Answer') == '401':
-            self._respond(401, b'{"error": "unauthorized"}')
-        elif self.headers.get('X-Answer') == '599':
-            self._respond(599, b'{"error": "upstream timeout"}')
-        else:
-            self._respond(201, body)
+        self._respond(int(self.headers.get('X-Answer', 201)), body)
 
     def _respond(self, status: int, body: bytes):
         self.send_response(status)
@@ -129,8 +126,12 @@ def satellite(tmp_path_factory):
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
 
     entries = ''.join(
-        ROUTE_ENTRY.format(path=path, operation=operation)
-        for path, operation in [('/api/save', 'REDACT'), ('/api/reveal', 'ENRICH')]
+        ROUTE_ENTRY.format(path=path, operation=operation, phase=phase)
+        for path, operation, phase in [
+            ('/api/save', 'REDACT', 'REQUEST'),
+            ('/api/reveal', 'ENRICH', 'REQUEST'),
+            ('/api/show', 'ENRICH', 'RESPONSE'),
+        ]
     )
     routes_path = tmp_path / 'routes.yml'
     routes_path.write_text(ROUTES_YAML.format(entries=entries))
@@ -295,14 +296,23 @@ def test_save_and_reveal_through_the_proxy(satellite):
     assert response.code == 201
     assert json.loads(response.body) == {'ssn': SSN}
 
+
+@pytest.mark.parametrize('status', [201, 401, 500])
+def test_upstream_errors_reveal_nothing(satellite, status):
+    response = _post_json(satellite, '/api/save', {'ssn': SSN})
+    token = json.loads(response.body)['ssn']
+
+    # The route reveals the SSN in the response, and the upstream echoes the
+    # request, so a reveal on an error would give the value to anyone.
     response = _post_json(
         satellite,
-        '/api/reveal',
+        '/api/show',
         {'ssn': token},
-        headers={'X-Answer': '401'},
+        headers={'X-Answer': str(status)},
     )
-    assert response.code == 401
-    assert response.body == b'{"error": "unauthorized"}'
+
+    assert response.code == status
+    assert json.loads(response.body) == {'ssn': SSN if status < 400 else token}
 
 
 def test_proxy_passes_responses_unchanged(satellite):
@@ -317,18 +327,21 @@ def test_proxy_passes_responses_unchanged(satellite):
     assert response.code == 200
     assert response.body == b'hello'
 
-    response = _fetch(
-        satellite,
-        '/api/get',
-        method='PROPFIND',
-        allow_nonstandard_methods=True,
-    )
-    assert response.code == 207
-    assert response.body == b'propfind'
+    # Including methods named like Tornado's own handler methods.
+    for method in ['PROPFIND', 'FLUSH', 'FINISH', 'WRITE']:
+        response = _fetch(
+            satellite,
+            '/api/get',
+            method=method,
+            allow_nonstandard_methods=True,
+        )
+        assert response.code == 207
+        assert response.body == method.encode()
 
-    response = _post_json(satellite, '/api/save', {}, headers={'X-Answer': '599'})
+    error = {'error': 'upstream timeout'}
+    response = _post_json(satellite, '/api/save', error, headers={'X-Answer': '599'})
     assert response.code == 599
-    assert response.body == b'{"error": "upstream timeout"}'
+    assert json.loads(response.body) == error
 
 
 def test_large_body_through_the_proxy(satellite):

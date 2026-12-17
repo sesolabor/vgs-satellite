@@ -72,7 +72,7 @@ class ProxyMaster(Master):
         self.view = View()
         self.addons.add(
             *default_addons(),
-            VaultFlows(),
+            VaultFlows(public=public),
             *([] if public else [self.view]),
             ProxyEventsAddon(),
         )
