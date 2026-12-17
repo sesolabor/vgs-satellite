@@ -88,6 +88,8 @@ ply==3.11
     # via jsonpath-ng
 protobuf==3.14.0
     # via mitmproxy
+psycopg2-binary==2.9.10
+    # via -r requirements.in
 publicsuffix2==2.20191221
     # via mitmproxy
 pyasn1==0.4.8

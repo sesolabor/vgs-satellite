@@ -1,5 +1,8 @@
 import uuid
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from satellite.aliases.generators import AliasGeneratorType
 from satellite.aliases.store import AliasStore
 from satellite.db import get_session
@@ -53,6 +56,18 @@ def test_save():
 
     stored_alias = get_session().query(Alias).filter(Alias.id == alias.id).first()
     assert stored_alias == alias
+
+
+def test_store_recovers_after_failed_save():
+    alias = make_alias(True)
+    alias_id, public_alias = alias.id, alias.public_alias
+    get_session().expunge(alias)
+    store = AliasStore()
+
+    with pytest.raises(IntegrityError):
+        store.save(make_alias(False, id=alias_id))
+
+    assert store.get_by_alias(public_alias).id == alias_id
 
 
 def test_get_by_value_with_ttl():

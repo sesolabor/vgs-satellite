@@ -20,6 +20,7 @@ DEFAULT_DB_PATH = SATELLITE_DIR / 'db.sqlite'
 @dataclasses.dataclass(frozen=True)
 class SatelliteConfig:
     db_path: str = str(DEFAULT_DB_PATH)
+    db_url: Optional[str] = None
     debug: bool = False
     forward_proxy_port: int = 9099
     log_path: Optional[str] = None

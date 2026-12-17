@@ -6,6 +6,7 @@ Create Date: 2021-02-08 17:13:46.342033
 
 """
 from alembic import op
+import sqlalchemy as sa
 
 from satellite.db.models.alias import Alias
 from satellite.db.models.route import RuleEntry
@@ -19,8 +20,12 @@ depends_on = None
 
 
 def upgrade():
-    op.drop_table(Alias.__tablename__)
-    op.drop_table(RuleEntry.__tablename__)
+    # Upgrading across both drop migrations finds the tables already gone. The
+    # app recreates them after migrations are applied.
+    existing_tables = sa.inspect(op.get_bind()).get_table_names()
+    for table in [Alias.__tablename__, RuleEntry.__tablename__]:
+        if table in existing_tables:
+            op.drop_table(table)
 
 
 def downgrade():

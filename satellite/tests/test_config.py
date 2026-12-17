@@ -11,6 +11,7 @@ from satellite.config import InvalidConfigError, configure
 DEFAULT_CONFIG_VALUES = MappingProxyType(
     {
         'db_path': str(Path.home() / '.vgs-satellite' / 'db.sqlite'),
+        'db_url': None,
         'debug': False,
         'forward_proxy_port': 9099,
         'log_path': None,

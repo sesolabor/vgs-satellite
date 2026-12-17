@@ -27,6 +27,8 @@ class Route(Base):
         back_populates='rule_chain',
         cascade='all, delete, delete-orphan',
         passive_deletes=True,
+        # Without an explicit order Postgres may return updated rows last.
+        order_by='RuleEntry.created_at',
     )
 
     @property
@@ -44,11 +46,17 @@ class RuleEntry(Base):
     created_at = Column(DateTime, default=lambda: datetime.utcnow())
     route_id = Column(String, ForeignKey('rule_chains.id', ondelete='CASCADE'))
     rule_chain = relationship('Route', back_populates='rule_entries_list')
-    phase = Column(Enum(Phase, create_constraint=False))
-    operation = Column(Enum(Operation, create_constraint=False))
-    token_manager = Column(Enum(AliasStoreType, create_constraint=False))
-    public_token_generator = Column(Enum(AliasGeneratorType, create_constraint=False))
-    transformer = Column(Enum(TransformerType, create_constraint=False))
+    phase = Column(Enum(Phase, create_constraint=False, native_enum=False))
+    operation = Column(Enum(Operation, create_constraint=False, native_enum=False))
+    token_manager = Column(
+        Enum(AliasStoreType, create_constraint=False, native_enum=False)
+    )
+    public_token_generator = Column(
+        Enum(AliasGeneratorType, create_constraint=False, native_enum=False)
+    )
+    transformer = Column(
+        Enum(TransformerType, create_constraint=False, native_enum=False)
+    )
     transformer_config = Column(JSON)
     transformer_config_map = Column(JSON)
     targets = Column(JSON)

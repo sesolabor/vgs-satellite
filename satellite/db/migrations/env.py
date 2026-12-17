@@ -12,7 +12,7 @@ alembic_cfg = context.config
 engine = db.get_engine()
 if engine is None:
     sat_config = sat_configure()
-    db.configure(sat_config.db_path)
+    db.configure(sat_config.db_path, sat_config.db_url)
     fileConfig(alembic_cfg.config_file_name)
 
 alembic_cfg.attributes['engine'] = db.get_engine()

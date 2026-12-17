@@ -3,7 +3,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm.query import Query
 
-from satellite.db import get_session
+from satellite.db import get_session, rollback_on_error
 from satellite.db.models import Alias
 from . import AliasGeneratorType
 
@@ -16,6 +16,7 @@ class AliasStore:
     def is_persistent(self):
         return self._ttl is None
 
+    @rollback_on_error
     def get_by_value(
         self, value: str, generator_type: AliasGeneratorType = None
     ) -> List[Alias]:
@@ -24,6 +25,7 @@ class AliasStore:
             query = query.filter(Alias.alias_generator == generator_type)
         return query.order_by('created_at').all()
 
+    @rollback_on_error
     def get_by_alias(self, alias: str) -> Optional[Alias]:
         return self._query().filter(Alias.public_alias == alias).first()
 
@@ -33,6 +35,7 @@ class AliasStore:
             return query.filter(Alias.expires_at.is_(None))
         return query.filter(Alias.expires_at >= datetime.utcnow())
 
+    @rollback_on_error
     def save(self, alias: Alias):
         session = get_session()
         if not self.is_persistent:
@@ -41,6 +44,7 @@ class AliasStore:
         session.commit()
 
     @staticmethod
+    @rollback_on_error
     def cleanup() -> int:
         session = get_session()
         result = (

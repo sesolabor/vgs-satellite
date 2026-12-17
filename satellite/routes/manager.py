@@ -3,7 +3,7 @@ import re
 from typing import List
 
 from .expressions import CompositeExpression, ExpressionError
-from ..db import get_session, update_model
+from ..db import get_session, rollback_on_error, update_model
 from ..db.models.route import Route, RuleEntry
 from ..operations.pipeline import build_pipeline
 
@@ -19,21 +19,24 @@ class InvalidRouteConfiguration(Exception):
     pass
 
 
+@rollback_on_error
 def get_all() -> List[Route]:
     session = get_session()
     # Hack to handle transaction isolation. Proper fix is needed (SAT-148).
     session.commit()
-    return session.query(Route).all()
+    return session.query(Route).order_by(Route.created_at).all()
 
 
 def get_all_by_type(is_outbound: bool) -> List[Route]:
     return [route for route in get_all() if route.is_outbound() is is_outbound]
 
 
+@rollback_on_error
 def get(route_id: str) -> Route:
     return get_session().query(Route).filter(Route.id == route_id).first()
 
 
+@rollback_on_error
 def create(route_data: dict, store: bool = True) -> Route:
     route = Route(
         **{
@@ -49,16 +52,13 @@ def create(route_data: dict, store: bool = True) -> Route:
 
     if store:
         session = get_session()
-        try:
-            session.add(route)
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
+        session.add(route)
+        session.commit()
 
     return route
 
 
+@rollback_on_error
 def update(route_id: str, route_data: dict) -> Route:
     route = get(route_id)
     if not route:
@@ -96,15 +96,12 @@ def update(route_id: str, route_data: dict) -> Route:
 
     check_route(route)
 
-    try:
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
+    session.commit()
 
     return route
 
 
+@rollback_on_error
 def delete(route_id: str):
     route = get(route_id)
     if not route:
@@ -114,6 +111,7 @@ def delete(route_id: str):
     session.commit()
 
 
+@rollback_on_error
 def replace(routes_data: List[dict]) -> List[Route]:
     routes = [create(route_data, False) for route_data in routes_data]
 
