@@ -10,7 +10,7 @@ snapshots = Snapshot()
 snapshots['TestRouteHandler::test_delete_not_found 1'] = {
     'error': {
         'message': 'Unknown route ID: 612e638a-d039-498f-82ff-146da71a3f75',
-        'reason': 'Not found',
+        'reason': 'Not found'
     }
 }
 
@@ -19,7 +19,8 @@ snapshots['TestRouteHandler::test_get 1'] = {
     'destination_override_endpoint': '*',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -30,9 +31,11 @@ snapshots['TestRouteHandler::test_get 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -40,11 +43,13 @@ snapshots['TestRouteHandler::test_get 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '8e6d779a-1f57-4b89-8c0b-579d933f783c',
@@ -52,11 +57,15 @@ snapshots['TestRouteHandler::test_get 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.foo'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.foo'
+            ],
+            'transformer_config_map': None
         }
     ],
     'host_endpoint': 'httpbin\\.org',
@@ -64,13 +73,15 @@ snapshots['TestRouteHandler::test_get 1'] = {
     'port': 443,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'source': 'vgs-satellite'},
+    'tags': {
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRouteHandler::test_get_not_found 1'] = {
     'error': {
         'message': 'Unknown route ID: 3593ad02-2c07-467a-828a-339f417c1efa',
-        'reason': 'Not found',
+        'reason': 'Not found'
     }
 }
 
@@ -79,7 +90,8 @@ snapshots['TestRouteHandler::test_put 1'] = {
     'destination_override_endpoint': '*',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -90,9 +102,11 @@ snapshots['TestRouteHandler::test_put 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -100,11 +114,13 @@ snapshots['TestRouteHandler::test_put 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '8e6d779a-1f57-4b89-8c0b-579d933f783c',
@@ -112,14 +128,19 @@ snapshots['TestRouteHandler::test_put 1'] = {
             'operations': None,
             'phase': 'RESPONSE',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.foo'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.foo'
+            ],
+            'transformer_config_map': None
         },
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -130,9 +151,11 @@ snapshots['TestRouteHandler::test_put 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -140,11 +163,13 @@ snapshots['TestRouteHandler::test_put 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '4066ca33-e740-4b48-bbe9-80cb77e971e7',
@@ -152,19 +177,25 @@ snapshots['TestRouteHandler::test_put 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.foo'],
-            'transformer_config_map': None,
-        },
+            'transformer_config': [
+                '$.foo'
+            ],
+            'transformer_config_map': None
+        }
     ],
     'host_endpoint': 'example\\.com',
     'id': '2c813c5a-be1b-487f-816d-d692aea96852',
     'port': 443,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'source': 'vgs-satellite'},
+    'tags': {
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
@@ -172,7 +203,8 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
     'destination_override_endpoint': '*',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -183,9 +215,11 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -193,11 +227,13 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '8e6d779a-1f57-4b89-8c0b-579d933f783c',
@@ -205,14 +241,19 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.foo'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.foo'
+            ],
+            'transformer_config_map': None
         },
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'rules': [
@@ -221,7 +262,9 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/put'],
+                            'values': [
+                                '/put'
+                            ]
                         }
                     },
                     {
@@ -229,10 +272,12 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         }
-                    },
-                ],
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': 'ae8df099-4e92-404e-b4c9-80abfdac5f8a',
@@ -240,19 +285,25 @@ snapshots['TestRouteHandler::test_put_add_filter_to_existing_route 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.field2'],
-            'transformer_config_map': None,
-        },
+            'transformer_config': [
+                '$.field2'
+            ],
+            'transformer_config_map': None
+        }
     ],
     'host_endpoint': 'httpbin\\.org',
     'id': '2c813c5a-be1b-487f-816d-d692aea96852',
     'port': 443,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'source': 'vgs-satellite'},
+    'tags': {
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRouteHandler::test_put_create_route 1'] = {
@@ -260,7 +311,8 @@ snapshots['TestRouteHandler::test_put_create_route 1'] = {
     'destination_override_endpoint': 'https://httpbin.org',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -271,9 +323,11 @@ snapshots['TestRouteHandler::test_put_create_route 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -281,11 +335,13 @@ snapshots['TestRouteHandler::test_put_create_route 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '33c12208-9e4c-439c-a593-d85711fcdec6',
@@ -293,11 +349,15 @@ snapshots['TestRouteHandler::test_put_create_route 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.field1'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.field1'
+            ],
+            'transformer_config_map': None
         }
     ],
     'host_endpoint': '(.*)\\.verygoodproxy\\.com',
@@ -305,19 +365,25 @@ snapshots['TestRouteHandler::test_put_create_route 1'] = {
     'port': None,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'name': 'light-slate-grey-population', 'source': 'vgs-satellite'},
+    'tags': {
+        'name': 'light-slate-grey-population',
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRouteHandler::test_put_delete_all_filters 1'] = {
     'created_at': '2020-11-11T00:00:00',
     'destination_override_endpoint': '*',
-    'entries': [],
+    'entries': [
+    ],
     'host_endpoint': 'httpbin\\.org',
     'id': '2c813c5a-be1b-487f-816d-d692aea96852',
     'port': 443,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'source': 'vgs-satellite'},
+    'tags': {
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
@@ -325,7 +391,8 @@ snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
     'destination_override_endpoint': '*',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -336,9 +403,11 @@ snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -346,11 +415,13 @@ snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '8e6d779a-1f57-4b89-8c0b-579d933f783c',
@@ -358,11 +429,15 @@ snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.foo'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.foo'
+            ],
+            'transformer_config_map': None
         }
     ],
     'host_endpoint': 'httpbin\\.org',
@@ -370,7 +445,9 @@ snapshots['TestRouteHandler::test_put_delete_single_filter 1'] = {
     'port': 443,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'source': 'vgs-satellite'},
+    'tags': {
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRoutesHandler::test_get 1'] = [
@@ -379,7 +456,8 @@ snapshots['TestRoutesHandler::test_get 1'] = [
         'destination_override_endpoint': '*',
         'entries': [
             {
-                'classifiers': {},
+                'classifiers': {
+                },
                 'config': {
                     'condition': 'AND',
                     'expression': None,
@@ -390,9 +468,11 @@ snapshots['TestRoutesHandler::test_get 1'] = [
                                 'field': 'PathInfo',
                                 'operator': 'equals',
                                 'type': 'string',
-                                'values': ['/post'],
+                                'values': [
+                                    '/post'
+                                ]
                             },
-                            'rules': None,
+                            'rules': None
                         },
                         {
                             'condition': None,
@@ -400,11 +480,13 @@ snapshots['TestRoutesHandler::test_get 1'] = [
                                 'field': 'ContentType',
                                 'operator': 'equals',
                                 'type': 'string',
-                                'values': ['application/json'],
+                                'values': [
+                                    'application/json'
+                                ]
                             },
-                            'rules': None,
-                        },
-                    ],
+                            'rules': None
+                        }
+                    ]
                 },
                 'created_at': '2020-11-11T00:00:00',
                 'id': '8e6d779a-1f57-4b89-8c0b-579d933f783c',
@@ -412,11 +494,15 @@ snapshots['TestRoutesHandler::test_get 1'] = [
                 'operations': None,
                 'phase': 'REQUEST',
                 'public_token_generator': 'UUID',
-                'targets': ['body'],
+                'targets': [
+                    'body'
+                ],
                 'token_manager': 'PERSISTENT',
                 'transformer': 'JSON_PATH',
-                'transformer_config': ['$.foo'],
-                'transformer_config_map': None,
+                'transformer_config': [
+                    '$.foo'
+                ],
+                'transformer_config_map': None
             }
         ],
         'host_endpoint': 'httpbin\\.org',
@@ -424,7 +510,9 @@ snapshots['TestRoutesHandler::test_get 1'] = [
         'port': 443,
         'protocol': 'http',
         'source_endpoint': '*',
-        'tags': {'source': 'vgs-satellite'},
+        'tags': {
+            'source': 'vgs-satellite'
+        }
     }
 ]
 
@@ -433,7 +521,8 @@ snapshots['TestRoutesHandler::test_post 1'] = {
     'destination_override_endpoint': 'https://httpbin.org',
     'entries': [
         {
-            'classifiers': {},
+            'classifiers': {
+            },
             'config': {
                 'condition': 'AND',
                 'expression': None,
@@ -444,9 +533,11 @@ snapshots['TestRoutesHandler::test_post 1'] = {
                             'field': 'PathInfo',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['/post'],
+                            'values': [
+                                '/post'
+                            ]
                         },
-                        'rules': None,
+                        'rules': None
                     },
                     {
                         'condition': None,
@@ -454,11 +545,13 @@ snapshots['TestRoutesHandler::test_post 1'] = {
                             'field': 'ContentType',
                             'operator': 'equals',
                             'type': 'string',
-                            'values': ['application/json'],
+                            'values': [
+                                'application/json'
+                            ]
                         },
-                        'rules': None,
-                    },
-                ],
+                        'rules': None
+                    }
+                ]
             },
             'created_at': '2020-11-11T00:00:00',
             'id': '2c813c5a-be1b-487f-816d-d692aea96852',
@@ -466,11 +559,15 @@ snapshots['TestRoutesHandler::test_post 1'] = {
             'operations': None,
             'phase': 'REQUEST',
             'public_token_generator': 'UUID',
-            'targets': ['body'],
+            'targets': [
+                'body'
+            ],
             'token_manager': 'PERSISTENT',
             'transformer': 'JSON_PATH',
-            'transformer_config': ['$.field1'],
-            'transformer_config_map': None,
+            'transformer_config': [
+                '$.field1'
+            ],
+            'transformer_config_map': None
         }
     ],
     'host_endpoint': '(.*)\\.verygoodproxy\\.com',
@@ -478,16 +575,23 @@ snapshots['TestRoutesHandler::test_post 1'] = {
     'port': None,
     'protocol': 'http',
     'source_endpoint': '*',
-    'tags': {'name': 'light-slate-grey-population', 'source': 'vgs-satellite'},
+    'tags': {
+        'name': 'light-slate-grey-population',
+        'source': 'vgs-satellite'
+    }
 }
 
 snapshots['TestRoutesHandler::test_post_validation_error 1'] = {
     'error': {
         'details': {
-            'data': ['Missing data for required field.'],
-            'invalid': ['Unknown field.'],
+            'data': [
+                'Missing data for required field.'
+            ],
+            'invalid': [
+                'Unknown field.'
+            ]
         },
         'message': 'Invalid request data',
-        'reason': 'Invalid request',
+        'reason': 'Invalid request'
     }
 }
