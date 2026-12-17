@@ -7,6 +7,7 @@ from tornado.escape import json_encode
 from tornado.web import HTTPError, RequestHandler
 
 from . import exceptions
+from .. import db
 from ..schemas.error import ErrorResponseSchema
 
 
@@ -38,6 +39,9 @@ class BaseHandler(RequestHandler):
             chunk = json_encode(chunk)
             self.set_header('Content-Type', 'application/json')
         super().write(chunk)
+
+    def on_finish(self):
+        db.end_transaction()
 
     def options(self, *args, **kwargs):
         self.set_status(200)

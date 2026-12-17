@@ -3,7 +3,7 @@ import logging
 from mitmproxy.connections import ServerConnection
 from mitmproxy.http import HTTPFlow
 
-from satellite import audit_logs, ctx
+from satellite import audit_logs, ctx, db
 from satellite.aliases import RedactFailed, RevealFailed
 from satellite.operations.pipeline import build_pipeline
 from satellite.routes import Phase
@@ -36,6 +36,9 @@ class VaultFlows:
 
         except Exception as exc:
             logger.exception(exc)
+
+        finally:
+            db.end_transaction()
 
     def response(self, flow: HTTPFlow):
         try:
@@ -74,6 +77,9 @@ class VaultFlows:
 
         except Exception as exc:
             logger.exception(exc)
+
+        finally:
+            db.end_transaction()
 
     def _process(self, flow: HTTPFlow, phase: Phase):
         route, filters = match_route(

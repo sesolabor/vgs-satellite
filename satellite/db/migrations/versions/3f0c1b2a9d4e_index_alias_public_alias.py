@@ -23,7 +23,9 @@ def upgrade():
     # An earlier migration in the same upgrade may have dropped the table. The
     # app recreates it, with the index, after migrations are applied.
     if 'aliases' in sa.inspect(op.get_bind()).get_table_names():
-        op.create_index(INDEX_NAME, 'aliases', ['public_alias'])
+        op.create_index(
+            INDEX_NAME, 'aliases', ['public_alias'], postgresql_using='hash'
+        )
 
 
 def downgrade():

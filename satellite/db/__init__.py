@@ -1,4 +1,3 @@
-import os
 import threading
 from functools import wraps
 from pathlib import Path
@@ -8,8 +7,6 @@ from alembic.config import Config
 from alembic.util.exc import CommandError
 from sqlalchemy import create_engine
 from sqlalchemy import event
-from sqlalchemy import exc as sa_exc
-from sqlalchemy import inspect
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.session import Session
@@ -36,19 +33,22 @@ def configure(db_path: str, db_url: str = None):
             db_url = 'postgresql://' + db_url[len('postgres://') :]
         try:
             url = make_url(db_url)
-        except sa_exc.ArgumentError:
-            # The original error contains the URL with its password.
+        except Exception:
+            # The original error may contain the URL or its password.
             raise InvalidDBURL('Unable to parse the DB URL.') from None
     else:
         url = make_url(f'sqlite:///{db_path}')
 
+    # Errors must not include query parameters: they hold sensitive values.
     if url.get_backend_name() == 'sqlite':
-        _engine = create_engine(url, connect_args={'check_same_thread': False})
+        _engine = create_engine(
+            url,
+            connect_args={'check_same_thread': False},
+            hide_parameters=True,
+        )
         event.listen(_engine, 'connect', _enable_sqlite_foreign_keys)
     else:
-        _engine = create_engine(url, pool_pre_ping=True)
-        event.listen(_engine, 'connect', _remember_connection_pid)
-        event.listen(_engine, 'checkout', _check_connection_pid)
+        _engine = create_engine(url, pool_pre_ping=True, hide_parameters=True)
 
     _Session = sessionmaker(bind=_engine)
 
@@ -63,27 +63,39 @@ def get_session() -> Session:
     return _session_store.session
 
 
+def end_transaction():
+    """End the current thread's transaction, if it has one.
+
+    Every thread keeps one session, and a session keeps its connection while a
+    transaction is open, even one only reads started. Call this when a unit of
+    work (an API request, a proxied request) is done: the connection goes back
+    to the pool, releases its locks, and is checked by pool_pre_ping before it
+    is used again, so a connection the DB dropped meanwhile is replaced.
+    """
+    session = getattr(_session_store, 'session', None)
+    if session is None:
+        return
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
 def rollback_on_error(func):
     """Roll the current session back if the call fails.
 
     Otherwise a failed statement leaves the thread's session unusable for every
-    later call. A session keeps its connection between calls, so a connection
-    the DB dropped meanwhile (e.g. after a restart or an idle timeout) only
-    shows up as an error here: the call is retried once on a new connection.
+    later call.
     """
 
     @wraps(func)
     def wrapper(*args, **kwargs):
-        for attempt in range(2):
-            try:
-                return func(*args, **kwargs)
-            except Exception as exc:
-                get_session().rollback()
-                dropped = (
-                    isinstance(exc, sa_exc.DBAPIError) and exc.connection_invalidated
-                )
-                if attempt or not dropped:
-                    raise
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            get_session().rollback()
+            raise
 
     return wrapper
 
@@ -94,8 +106,9 @@ def init():
         'script_location',
         str(Path(__file__).parent / 'migrations'),
     )
-    existing_tables = set(inspect(_engine).get_table_names())
-    if existing_tables & set(Base.metadata.tables):
+    # has_table() finds tables the way create_all() does, e.g. on the whole
+    # Postgres search path.
+    if any(_engine.has_table(table) for table in Base.metadata.tables):
         # DB was initialized before. Applying migrations.
         try:
             command.upgrade(alembic_cfg, 'head')
@@ -134,27 +147,6 @@ def _enable_sqlite_foreign_keys(dbapi_connection, connection_record):
     cursor.close()
 
 
-# Proxies run in forked processes. A forked process must not reuse a
-# connection opened by its parent, since both would talk over the same socket.
-# See "Using Connection Pools with Multiprocessing" in SQLAlchemy docs.
-def _remember_connection_pid(dbapi_connection, connection_record):
-    connection_record.info['pid'] = os.getpid()
-
-
-def _check_connection_pid(dbapi_connection, connection_record, connection_proxy):
-    pid = os.getpid()
-    if connection_record.info['pid'] != pid:
-        # Keep the parent's connection open: closing it here would close it for
-        # the parent too.
-        _inherited_connections.append(dbapi_connection)
-        connection_record.connection = connection_proxy.connection = None
-        raise sa_exc.DisconnectionError(
-            f'Connection belongs to process {connection_record.info["pid"]}, '
-            f'attempting to check it out in process {pid}.'
-        )
-
-
 _engine = None
 _Session = None
 _session_store = threading.local()
-_inherited_connections = []

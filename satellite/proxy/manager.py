@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 from mitmproxy.flow import Flow
 
 from . import ProxyMode, commands, events, exceptions
+from .. import db
 from .process import ProxyProcess
 from ..audit_logs.records import AuditLogRecord
 from ..audit_logs.store import AuditLogStore
@@ -58,6 +59,11 @@ class ProxyManager:
             )
 
     def start(self):
+        # Proxies are forked. A forked process must not use the connections of
+        # its parent: both would talk over the same socket.
+        db.end_transaction()
+        db.get_engine().dispose()
+
         try:
             for proxy in self._proxies.values():
                 proxy.process.start()

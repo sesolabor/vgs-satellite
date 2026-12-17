@@ -1,7 +1,12 @@
+import traceback
+from pathlib import Path
+
 import pytest
-from sqlalchemy.exc import OperationalError
+from alembic.script import ScriptDirectory
+from sqlalchemy import inspect
 
 from satellite import db
+from satellite.db.models import Base
 
 
 @pytest.fixture(autouse=True)
@@ -43,52 +48,69 @@ def test_postgres_scheme_is_rewritten(tmp_path):
     assert url.database == 'satellite'
 
 
-def _dropped_connection_error():
-    return OperationalError(
-        'SELECT 1', {}, Exception('closed'), connection_invalidated=True
-    )
-
-
-def test_call_is_retried_once_after_dropped_connection():
-    calls = []
-
-    @db.rollback_on_error
-    def query():
-        calls.append(1)
-        if len(calls) == 1:
-            raise _dropped_connection_error()
-        return 'result'
-
-    assert query() == 'result'
-    assert len(calls) == 2
-
-
-def test_call_is_not_retried_twice_or_after_other_errors():
-    calls = []
-
-    @db.rollback_on_error
-    def always_dropped():
-        calls.append(1)
-        raise _dropped_connection_error()
-
-    with pytest.raises(OperationalError):
-        always_dropped()
-    assert len(calls) == 2
-
-    calls.clear()
-
-    @db.rollback_on_error
-    def failing():
-        calls.append(1)
-        raise OperationalError('SELECT 1', {}, Exception('syntax'))
-
-    with pytest.raises(OperationalError):
-        failing()
-    assert len(calls) == 1
-
-
-def test_invalid_db_url_error_hides_the_url(tmp_path):
+@pytest.mark.parametrize(
+    'db_url',
+    [
+        'not a url with s3cr3t',
+        # Without "@host" SQLAlchemy reads the password as the port.
+        'postgresql://user:s3cr3t/satellite',
+    ],
+)
+def test_invalid_db_url_error_hides_the_password(tmp_path, db_url):
     with pytest.raises(db.InvalidDBURL) as exc_info:
-        db.configure(str(tmp_path / 'db.sqlite'), 'not a url with s3cr3t')
-    assert 's3cr3t' not in str(exc_info.value)
-    assert exc_info.value.__cause__ is None
+        db.configure(str(tmp_path / 'db.sqlite'), db_url)
+    printed = ''.join(
+        traceback.format_exception(exc_info.type, exc_info.value, exc_info.tb)
+    )
+    assert 's3cr3t' not in printed
+
+
+HEAD = ScriptDirectory(str(Path(db.__file__).parent / 'migrations')).get_current_head()
+
+
+def _version(engine):
+    return engine.execute('SELECT version_num FROM alembic_version').scalar()
+
+
+def _make_db_at_revision(db_path, revision):
+    db.configure(str(db_path))
+    engine = db.get_engine()
+    Base.metadata.create_all(engine)
+    engine.execute('DROP INDEX ix_aliases_public_alias')
+    engine.execute('CREATE TABLE alembic_version (version_num VARCHAR(32))')
+    engine.execute('INSERT INTO alembic_version VALUES (?)', revision)
+    return engine
+
+
+def test_existing_db_is_upgraded(tmp_path):
+    engine = _make_db_at_revision(tmp_path / 'db.sqlite', 'fe38630490f9')
+    engine.execute("INSERT INTO aliases (id, public_alias) VALUES ('1', 'tok')")
+
+    db.init()
+
+    assert engine.execute('SELECT id FROM aliases').fetchall() == [('1',)]
+    assert [index['name'] for index in inspect(engine).get_indexes('aliases')] == [
+        'ix_aliases_public_alias'
+    ]
+    assert _version(engine) == HEAD
+
+    db.init()
+
+    assert _version(engine) == HEAD
+
+
+def test_db_at_first_revision_is_upgraded(tmp_path):
+    # The tables as they were at the first revision, before the migrations
+    # that add columns to them and then drop them.
+    engine = _make_db_at_revision(tmp_path / 'db.sqlite', 'a11347ab93be')
+    for table in ['aliases', 'rule_entries']:
+        engine.execute(f'DROP TABLE {table}')
+        engine.execute(f'CREATE TABLE {table} (id VARCHAR PRIMARY KEY)')
+
+    db.init()
+
+    assert _version(engine) == HEAD
+    columns = {column['name'] for column in inspect(engine).get_columns('aliases')}
+    assert {'expires_at', 'public_alias'} <= columns
+    columns = {column['name'] for column in inspect(engine).get_columns('rule_entries')}
+    assert {'operations', 'transformer_config_map'} <= columns

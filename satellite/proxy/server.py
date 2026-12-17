@@ -7,6 +7,7 @@ from mitmproxy.proxy.server import (
     ProxyServer as BaseProxyServer,
 )
 
+from .. import db
 from ..ctx import get_proxy_context
 from ..proxy import ProxyMode
 from ..routes import manager as route_manager
@@ -35,5 +36,10 @@ class ProxyServer(BaseProxyServer):
         handler.handle()
 
     def _get_upstream(self):
-        routes = route_manager.get_all_by_type(is_outbound=False)
-        return routes and routes[0].destination_override_endpoint
+        # Runs in the client connection's thread, which does nothing else with
+        # the DB.
+        try:
+            routes = route_manager.get_all_by_type(is_outbound=False)
+            return routes and routes[0].destination_override_endpoint
+        finally:
+            db.end_transaction()
