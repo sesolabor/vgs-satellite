@@ -86,6 +86,18 @@ def test_json_overlapping_union_transforms_each_value_once():
     assert calls == ['p', 'q']
 
 
+def test_json_dotted_keys_are_distinct_locations():
+    payload = {'x.y': {'ssn': '111'}, 'x': {'y': {'ssn': '222'}}}
+
+    result, calls = run(payload, ['$..ssn'])
+
+    assert result == {
+        'x.y': {'ssn': 'tok_111'},
+        'x': {'y': {'ssn': 'tok_222'}},
+    }
+    assert calls == ['111', '222']
+
+
 def test_json_redact_then_reveal_array():
     vault = {}
 

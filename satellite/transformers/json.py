@@ -10,10 +10,13 @@ class JsonTransformer(Transformer):
     def transform(self, payload: str, operation: Callable) -> str:
         payload_json = json.loads(payload)
         for expression in self.config.array:
-            updated_paths = set()
+            # A union whose sides overlap matches one location twice; transform
+            # it once. Compare paths by structure: their text is ambiguous for
+            # keys that contain dots, and they are not hashable.
+            updated_paths = []
             for match in parse(expression).find(payload_json):
-                path = str(match.full_path)
-                if path not in updated_paths:
-                    updated_paths.add(path)
-                    match.full_path.update(payload_json, operation(match.value))
+                path = match.full_path
+                if not any(path == done for done in updated_paths):
+                    updated_paths.append(path)
+                    path.update(payload_json, operation(match.value))
         return json.dumps(payload_json)
