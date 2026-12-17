@@ -1,0 +1,29 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+# Pull requests can come from forks, so the job gets a read-only token and no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request (or to master) cancels the run still going for it.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: lint-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the test image
+        run: docker build --file Dockerfile.test --tag satellite-test .
+      - name: Run make lint test
+        run: docker run --rm --entrypoint make satellite-test lint test
