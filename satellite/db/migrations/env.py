@@ -4,7 +4,7 @@ from logging.config import fileConfig
 from alembic import context
 
 from satellite import db
-from satellite.config import configure as sat_configure
+from satellite.config import read_db_config
 from satellite.db.models import Base
 
 
@@ -12,17 +12,13 @@ alembic_cfg = context.config
 
 engine = db.get_engine()
 if engine is None:
-    # Like the app, take the DB from the environment over the config file,
-    # and the settings the config checks together with the API credentials.
-    sat_config = sat_configure(
+    # Like the app, take the DB from the environment over the config file.
+    sat_config = read_db_config(
         **{
             name: os.environ[env_var]
             for name, env_var in [
                 ('db_path', 'SATELLITE_DB_PATH'),
                 ('db_url', 'SATELLITE_DB_URL'),
-                ('public_port', 'SATELLITE_PUBLIC_PORT'),
-                ('api_username', 'SATELLITE_API_USERNAME'),
-                ('api_password', 'SATELLITE_API_PASSWORD'),
             ]
             if os.environ.get(env_var)
         }

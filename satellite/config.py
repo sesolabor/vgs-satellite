@@ -54,14 +54,7 @@ def init_satellite_dir():
 
 def configure(config_path: str = None, **kwargs):
     params_from_file = _get_params_from_config_file(config_path)
-    params = {**params_from_file, **kwargs}
-
-    schema = SatelliteConfigSchema(unknown='EXCLUDE')
-    errors = schema.validate(params)
-    if errors:
-        raise InvalidConfigError(errors)
-
-    config = SatelliteConfig(**schema.dump(params))
+    config = _load({**params_from_file, **kwargs})
     if config.public and not (config.api_username and config.api_password):
         raise InvalidConfigError(
             'An API username and password (SATELLITE_API_USERNAME and '
@@ -93,6 +86,26 @@ def configure(config_path: str = None, **kwargs):
 
 def get_config() -> SatelliteConfig:
     return __config
+
+
+def read_db_config(**kwargs) -> SatelliteConfig:
+    """
+    Reads only the DB settings, for the migrations, so that settings they
+    don't use, such as the API credentials, can't stop them. The other
+    settings keep their defaults.
+    """
+    params = {**_get_params_from_config_file(), **kwargs}
+    return _load(
+        {name: params[name] for name in ('db_path', 'db_url') if name in params}
+    )
+
+
+def _load(params: dict) -> SatelliteConfig:
+    schema = SatelliteConfigSchema(unknown='EXCLUDE')
+    errors = schema.validate(params)
+    if errors:
+        raise InvalidConfigError(errors)
+    return SatelliteConfig(**schema.dump(params))
 
 
 def _get_params_from_config_file(config_path: str = None) -> dict:

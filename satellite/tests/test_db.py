@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect
+from sqlalchemy import create_engine, inspect
 
 from satellite import db
 from satellite.db.models import Base
@@ -119,9 +119,17 @@ def test_db_at_first_revision_is_upgraded(tmp_path):
     assert {'operations', 'transformer_config_map'} <= columns
 
 
-def test_migrations_check_credentials_with_the_public_port_from_env(tmp_path):
-    # The API username is in the config file and the public port in the env,
-    # which the app accepts, so the migrations must too.
+@pytest.mark.parametrize(
+    'env',
+    [
+        # The public port given by the --public-port option, or not set.
+        {},
+        {'SATELLITE_PUBLIC_PORT': '8080', 'SATELLITE_API_PASSWORD': 'password'},
+    ],
+)
+def test_migrations_ignore_the_api_credentials(tmp_path, env):
+    # The migrations read only the DB settings, so the API credentials in the
+    # config file can't stop them, whether the app would accept them or not.
     (tmp_path / 'config.yml').write_text('api_username: satellite\n')
     alembic_ini = tmp_path / 'alembic.ini'
     alembic_ini.write_text(
@@ -150,11 +158,12 @@ def test_migrations_check_credentials_with_the_public_port_from_env(tmp_path):
             'PYTHONPATH': str(Path(db.__file__).parents[2]),
             'SATELLITE_DIR': str(tmp_path),
             'SATELLITE_DB_PATH': str(tmp_path / 'db.sqlite'),
-            'SATELLITE_PUBLIC_PORT': '8080',
-            'SATELLITE_API_PASSWORD': 'password',
+            **env,
         },
         capture_output=True,
         text=True,
     )
 
     assert result.returncode == 0, result.stderr
+    engine = create_engine(f'sqlite:///{tmp_path / "db.sqlite"}')
+    assert _version(engine) == HEAD
