@@ -164,7 +164,7 @@ By default VGS Satellite keeps routes and aliases in a SQLite file. If that file
 vgs-satellite> SATELLITE_DB_URL=postgresql://user:password@host:5432/dbname python app.py
 ```
 
-The same setting is available as the `--db-url` option and the `db_url` config file parameter. The DB path and DB URL follow the same priority as every other setting: a DB path on the command line beats a DB URL in the environment or config file, and a DB URL in the environment beats a DB path in the config file. Satellite refuses to start when both are set in the same place. URLs starting with `postgres://` are accepted as well. The database must exist; Satellite creates its tables on the first start and applies migrations on later starts. The URL contains a password, so prefer the environment variable over the command line option, and keep it out of shared config files.
+The same setting is available as the `--db-url` option and the `db_url` config file parameter. The DB path and DB URL follow the same priority as every other setting: a DB path on the command line beats a DB URL in the environment or config file, and a DB URL in the environment beats a DB path in the config file. Satellite refuses to start when both are set in the same place. URLs starting with `postgres://` are accepted as well. The database must exist; Satellite creates its tables on the first start and applies migrations on later starts. Copies that start together on one PostgreSQL database take turns at this: each logs while it waits, and stops with an error after 5 minutes. The URL contains a password, so prefer the environment variable over the command line option, and keep it out of shared config files.
 
 #### Running on one public port
 

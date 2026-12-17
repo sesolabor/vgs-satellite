@@ -2,11 +2,11 @@ import logging
 import re
 from typing import List
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 
 from .expressions import CompositeExpression, ExpressionError
-from ..db import get_session, rollback_on_error, update_model
-from ..db.models.route import Route, RuleEntry
+from ..db import get_session, lock_route_order, rollback_on_error, update_model
+from ..db.models.route import Route, RuleEntry, position_order
 from ..operations.pipeline import build_pipeline
 
 
@@ -26,8 +26,7 @@ def get_all() -> List[Route]:
     session = get_session()
     # Hack to handle transaction isolation. Proper fix is needed (SAT-148).
     session.commit()
-    # Two instances creating routes at once can give them the same position.
-    return session.query(Route).order_by(Route.position, Route.id).all()
+    return session.query(Route).order_by(*position_order(Route)).all()
 
 
 def get_all_by_type(is_outbound: bool) -> List[Route]:
@@ -55,8 +54,11 @@ def create(route_data: dict, store: bool = True) -> Route:
 
     if store:
         session = get_session()
-        last_position = session.query(func.max(Route.position)).scalar()
-        route.position = 0 if last_position is None else last_position + 1
+        lock_route_order(session)
+        # Read in the INSERT itself, which on SQLite holds the write lock.
+        route.position = select(
+            [func.coalesce(func.max(Route.position), -1) + 1]
+        ).as_scalar()
         session.add(route)
         session.commit()
 

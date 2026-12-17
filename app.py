@@ -179,7 +179,7 @@ def main(**kwargs):
     try:
         db.configure(config.db_path, config.db_url)
         db.init()
-    except (db.InvalidDBURL, db.DBVersionMismatch) as exc:
+    except (db.InvalidDBURL, db.DBVersionMismatch, db.DBInitLockTimeout) as exc:
         raise click.ClickException(exc) from exc
 
     if config.routes_path:

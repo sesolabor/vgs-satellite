@@ -1,4 +1,9 @@
+import threading
+from datetime import datetime
+
 from freezegun import freeze_time
+from sqlalchemy import event
+from sqlalchemy.orm.session import Session
 
 from satellite.db import get_session
 from satellite.routes import manager as route_manager
@@ -72,16 +77,104 @@ def test_filters_keep_the_order_they_were_saved_in():
     ]
 
 
-def test_filters_with_the_same_position_keep_their_order():
-    # Two instances editing one route at once can store this.
-    route_manager.replace([_route_data('route', ['filter-z', 'filter-a'])])
+def _store(rows: dict):
+    """Overwrites rows' position and creation time, by ID."""
     session = get_session()
     session.commit()
-    session.execute("UPDATE rule_entries SET position = 0 WHERE route_id = 'route'")
-    session.execute("UPDATE rule_entries SET targets = '[]' WHERE id = 'filter-a'")
+    for row_id, (position, created_at) in rows.items():
+        table = 'rule_entries' if row_id.startswith('filter') else 'rule_chains'
+        session.execute(
+            f'UPDATE {table} SET position = :position, created_at = :created_at '
+            'WHERE id = :id',
+            {'id': row_id, 'position': position, 'created_at': created_at},
+        )
     session.commit()
     session.expire_all()
 
-    filters = route_manager.get('route').rule_entries_list
 
-    assert _ids(filters) == ['filter-a', 'filter-z']
+EARLIER, LATER = datetime(2020, 11, 11), datetime(2020, 11, 12)
+
+
+def test_rows_with_the_same_position_keep_the_order_they_were_created_in():
+    # Two instances creating routes, or editing one route, at once can store
+    # this. The IDs sort the other way.
+    route_manager.replace(
+        [_route_data('route-z', ['filter-z', 'filter-a']), _route_data('route-a')]
+    )
+    _store(
+        {
+            'route-z': (0, EARLIER),
+            'route-a': (0, LATER),
+            'filter-z': (0, EARLIER),
+            'filter-a': (0, LATER),
+        }
+    )
+
+    routes = route_manager.get_all()
+
+    assert _ids(routes) == ['route-z', 'route-a']
+    assert _ids(routes[0].rule_entries_list) == ['filter-z', 'filter-a']
+
+
+def test_rows_without_a_position_go_last_in_the_order_they_were_created_in():
+    # An instance running a version from before positions stores none.
+    route_manager.replace(
+        [
+            _route_data('route-m', ['filter-m', 'filter-z', 'filter-a']),
+            _route_data('route-z'),
+            _route_data('route-a'),
+        ]
+    )
+    _store(
+        {
+            'route-m': (0, LATER),
+            'route-z': (None, EARLIER),
+            'route-a': (None, LATER),
+            'filter-m': (0, LATER),
+            'filter-z': (None, EARLIER),
+            'filter-a': (None, LATER),
+        }
+    )
+
+    routes = route_manager.get_all()
+
+    assert _ids(routes) == ['route-m', 'route-z', 'route-a']
+    assert _ids(routes[0].rule_entries_list) == ['filter-m', 'filter-z', 'filter-a']
+
+
+def test_routes_created_at_once_get_their_own_positions():
+    route_manager.replace([_route_data('route-0')])
+    get_session().commit()
+    first_flushed = threading.Event()
+    release_first = threading.Event()
+
+    def pause_first(session, flush_context):
+        # The first route is inserted but not committed yet.
+        if threading.current_thread().name == 'first':
+            first_flushed.set()
+            release_first.wait(10)
+
+    def create(route_id):
+        try:
+            route_manager.create(_route_data(route_id))
+        finally:
+            get_session().close()
+
+    first = threading.Thread(target=create, args=['route-1'], name='first')
+    second = threading.Thread(target=create, args=['route-2'], name='second')
+    event.listen(Session, 'after_flush', pause_first)
+    try:
+        first.start()
+        assert first_flushed.wait(10)
+        second.start()
+        second.join(1)
+        release_first.set()
+        first.join(10)
+        second.join(10)
+    finally:
+        event.remove(Session, 'after_flush', pause_first)
+    get_session().expire_all()
+
+    positions = {route.id: route.position for route in route_manager.get_all()}
+
+    assert positions == {'route-0': 0, 'route-1': 1, 'route-2': 2}

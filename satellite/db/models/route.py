@@ -12,6 +12,17 @@ from satellite.transformers import TransformerType
 from .base import Base
 
 
+def position_order(model) -> list:
+    """The order of routes, or of a route's filters.
+
+    Two instances editing at once can give two rows the same position, and an
+    instance running a version from before positions stores none. Those rows
+    keep the order they were created in. "IS NULL" works where "NULLS LAST"
+    needs SQLite 3.30.
+    """
+    return [model.position.is_(None), model.position, model.created_at, model.id]
+
+
 class Route(Base):
     __tablename__ = 'rule_chains'
 
@@ -31,9 +42,7 @@ class Route(Base):
         cascade='all, delete, delete-orphan',
         passive_deletes=True,
         # Filters keep the order of the list they were saved from.
-        # Two instances editing one route at once can give two filters the
-        # same position.
-        order_by=lambda: [RuleEntry.position, RuleEntry.id],
+        order_by=lambda: position_order(RuleEntry),
         collection_class=ordering_list('position'),
     )
 

@@ -1,3 +1,4 @@
+import logging
 import subprocess
 import sys
 import time
@@ -204,6 +205,75 @@ def test_existing_routes_keep_their_order(db_urls):
     )
 
 
+def _insert(engine, table, row_id, position, created_at, route_id=None):
+    columns = 'id, position, created_at' + (', route_id' if route_id else '')
+    values = ':id, :position, :created_at' + (', :route_id' if route_id else '')
+    engine.execute(
+        text(f'INSERT INTO {table} ({columns}) VALUES ({values})'),
+        id=row_id,
+        position=position,
+        created_at=created_at,
+        route_id=route_id,
+    )
+
+
+def _positions(engine, table):
+    return dict(engine.execute(f'SELECT id, position FROM {table}').fetchall())
+
+
+def test_upgrade_stopped_after_adding_positions_is_finished(db_urls):
+    setup_url, url = db_urls
+    engine = _make_db_at_revision(setup_url, '3f0c1b2a9d4e')
+    # SQLite commits each statement of a migration on its own, so a run
+    # stopped before it recorded the revision can leave this behind.
+    for table in ['rule_chains', 'rule_entries']:
+        engine.execute(f'ALTER TABLE {table} ADD COLUMN position INTEGER')
+    earlier, later = datetime(2020, 11, 11), datetime(2020, 11, 12)
+    _insert(engine, 'rule_chains', 'route-z', 0, earlier)
+    _insert(engine, 'rule_chains', 'route-a', None, later)
+    _insert(engine, 'rule_entries', 'filter-a', None, earlier, 'route-z')
+    db.configure(None, url)
+    engine = db.get_engine()
+
+    db.init()
+
+    assert _version(engine) == HEAD
+    assert _positions(engine, 'rule_chains') == {'route-z': 0, 'route-a': 1}
+    assert _positions(engine, 'rule_entries') == {'filter-a': 0}
+
+
+def test_init_fills_in_missing_positions(db_urls):
+    # An instance running a version from before positions stores none.
+    _, url = db_urls
+    db.configure(None, url)
+    engine = db.get_engine()
+    db.init()
+    earlier, later = datetime(2020, 11, 11), datetime(2020, 11, 12)
+    _insert(engine, 'rule_chains', 'route-m', 0, later)
+    _insert(engine, 'rule_chains', 'route-z', None, earlier)
+    _insert(engine, 'rule_chains', 'route-a', None, later)
+    _insert(engine, 'rule_entries', 'filter-m', 0, later, 'route-m')
+    _insert(engine, 'rule_entries', 'filter-z', None, earlier, 'route-m')
+    _insert(engine, 'rule_entries', 'filter-a', None, later, 'route-m')
+    _insert(engine, 'rule_entries', 'filter-y', None, later, 'route-z')
+    order_before = [route.id for route in route_manager.get_all()]
+
+    db.init()
+
+    assert _positions(engine, 'rule_chains') == {
+        'route-m': 0,
+        'route-z': 1,
+        'route-a': 2,
+    }
+    assert _positions(engine, 'rule_entries') == {
+        'filter-m': 0,
+        'filter-z': 1,
+        'filter-a': 2,
+        'filter-y': 0,
+    }
+    assert [route.id for route in route_manager.get_all()] == order_before
+
+
 def test_downgrade_keeps_routes_and_filters(db_urls):
     _, url = db_urls
     db.configure(None, url)
@@ -315,6 +385,57 @@ def test_init_keeps_its_lock_while_the_server_ends_idle_transactions(
     observer.dispose()
     assert lock_counts == [1]
     assert _version(db.get_engine()) == HEAD
+
+
+def test_init_stops_waiting_for_the_startup_lock(postgres_schemas, monkeypatch, caplog):
+    url = make_url(postgres_url(postgres_schemas('empty')))
+    # Fail instead of hanging if init waits for the lock without a deadline.
+    url.query['options'] += ' -cstatement_timeout=10000'
+    db.configure(None, str(url))
+    monkeypatch.setattr(db, 'INIT_LOCK_TIMEOUT', 2)
+    caplog.set_level(logging.INFO)
+    other = create_engine(str(url))
+    with other.connect() as other_connection:
+        other_connection.execute(
+            'SELECT pg_advisory_lock(1518206977, hashtext(current_schema()))'
+        )
+
+        with pytest.raises(db.DBInitLockTimeout):
+            db.init()
+
+    other.dispose()
+    assert 'Waiting for another Satellite to finish setting up the DB' in caplog.text
+
+
+@pytest.mark.parametrize('setup_fails', [False, True])
+def test_init_survives_losing_its_lock_connection(
+    postgres_schemas, monkeypatch, caplog, setup_fails
+):
+    db.configure(None, postgres_url(postgres_schemas('empty')))
+    observer = create_engine(POSTGRES_URL)
+    stamp = command.stamp
+
+    def stamp_after_losing_the_lock(*args, **kwargs):
+        # As if the server or the network closed the idle lock connection.
+        observer.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE "
+            "locktype = 'advisory' AND classid = 1518206977 AND objsubid = 2"
+        )
+        if setup_fails:
+            raise db.DBVersionMismatch('The setup failed.')
+        return stamp(*args, **kwargs)
+
+    monkeypatch.setattr(command, 'stamp', stamp_after_losing_the_lock)
+
+    if setup_fails:
+        with pytest.raises(db.DBVersionMismatch):
+            db.init()
+    else:
+        db.init()
+        assert _version(db.get_engine()) == HEAD
+
+    observer.dispose()
+    assert 'Unable to release the DB startup lock' in caplog.text
 
 
 def test_init_does_not_wait_for_a_satellite_in_another_schema(postgres_schemas):
