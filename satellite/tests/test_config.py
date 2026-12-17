@@ -10,14 +10,18 @@ from satellite.config import InvalidConfigError, configure
 
 DEFAULT_CONFIG_VALUES = MappingProxyType(
     {
+        'api_password': None,
+        'api_username': None,
         'db_path': str(Path.home() / '.vgs-satellite' / 'db.sqlite'),
         'db_url': None,
         'debug': False,
         'forward_proxy_port': 9099,
         'log_path': None,
+        'public_port': None,
         'reverse_proxy_port': 9098,
         'routes_path': None,
         'silent': False,
+        'upstream_url': None,
         'volatile_aliases_ttl': 3600,
         'web_server_port': 8089,
     }

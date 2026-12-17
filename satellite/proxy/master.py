@@ -1,5 +1,6 @@
 import logging
 from types import MappingProxyType
+from typing import Optional
 
 from blinker import signal
 from mitmproxy.addons import default_addons
@@ -49,21 +50,31 @@ class ProxyEventsAddon:
 
 
 class ProxyMaster(Master):
-    def __init__(self, mode: ProxyMode, port: int):
+    def __init__(
+        self,
+        mode: ProxyMode,
+        port: int,
+        public: bool = False,
+        upstream_url: Optional[str] = None,
+    ):
         mode = (
             f'{mode.value}:https://dummy-upstream'
             if mode == ProxyMode.REVERSE
             else mode.value
         )
-        opts = Options(mode=mode, listen_port=port)
+        # In public mode only the public port is reachable from outside.
+        listen_host = '127.0.0.1' if public else ''
+        opts = Options(mode=mode, listen_host=listen_host, listen_port=port)
         super().__init__(opts)
 
+        # The view keeps every flow, with its bodies, for the /flows page. In
+        # public mode it is not added, so flows are dropped once they finish.
         self.view = View()
         self.addons.add(
             *default_addons(),
             VaultFlows(),
-            self.view,
+            *([] if public else [self.view]),
             ProxyEventsAddon(),
         )
 
-        self.server = ProxyServer(ProxyConfig(opts))
+        self.server = ProxyServer(ProxyConfig(opts), upstream_url)

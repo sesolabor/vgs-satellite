@@ -19,16 +19,24 @@ DEFAULT_DB_PATH = SATELLITE_DIR / 'db.sqlite'
 
 @dataclasses.dataclass(frozen=True)
 class SatelliteConfig:
+    api_password: Optional[str] = dataclasses.field(default=None, repr=False)
+    api_username: Optional[str] = None
     db_path: str = str(DEFAULT_DB_PATH)
     db_url: Optional[str] = None
     debug: bool = False
     forward_proxy_port: int = 9099
     log_path: Optional[str] = None
+    public_port: Optional[int] = None
     reverse_proxy_port: int = 9098
     routes_path: Optional[str] = None
     silent: bool = False
+    upstream_url: Optional[str] = None
     volatile_aliases_ttl: int = 3600
     web_server_port: int = 8089
+
+    @property
+    def public(self) -> bool:
+        return self.public_port is not None
 
 
 SatelliteConfigSchema = marshmallow_dataclass.class_schema(SatelliteConfig)
@@ -51,8 +59,15 @@ def configure(config_path: str = None, **kwargs):
     if errors:
         raise InvalidConfigError(errors)
 
+    config = SatelliteConfig(**schema.dump(params))
+    if config.public and not (config.api_username and config.api_password):
+        raise InvalidConfigError(
+            'An API username and password (SATELLITE_API_USERNAME and '
+            'SATELLITE_API_PASSWORD) are required when the public port is set.'
+        )
+
     global __config
-    __config = SatelliteConfig(**schema.dump(params))
+    __config = config
     return __config
 
 

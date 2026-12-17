@@ -125,6 +125,30 @@ Options:
                                   provided all the current  routes present in
                                   Satellite DB will be deleted.
 
+  --public-port INTEGER           [env:SATELLITE_PUBLIC_PORT] (default:None)
+                                  Turns on public mode: Satellite serves
+                                  /aliases (with HTTP Basic auth), /api/* (the
+                                  reverse proxy) and /healthz on this port on
+                                  all interfaces. The API and reverse proxy
+                                  ports listen only on 127.0.0.1, the forward
+                                  proxy does not start and requests are not
+                                  kept in memory.
+
+  --api-username TEXT             [env:SATELLITE_API_USERNAME] (default:None)
+                                  HTTP Basic auth username for the API in
+                                  public mode.
+
+  --api-password TEXT             [env:SATELLITE_API_PASSWORD] (default:None)
+                                  HTTP Basic auth password for the API in
+                                  public mode. Prefer the env variable: a
+                                  command line option is visible to other
+                                  users of the host.
+
+  --upstream-url TEXT             [env:SATELLITE_UPSTREAM_URL] (default:None)
+                                  Upstream of the reverse proxy. When provided
+                                  it is used instead of the inbound route's
+                                  destination_override_endpoint.
+
   --help                          Show this message and exit.
 ```
 
@@ -140,6 +164,29 @@ vgs-satellite> SATELLITE_DB_URL=postgresql://user:password@host:5432/dbname pyth
 ```
 
 The same setting is available as the `--db-url` option and the `db_url` config file parameter. When it is set, `db_path` is ignored. URLs starting with `postgres://` are accepted as well. The database must exist; Satellite creates its tables on the first start and applies migrations on later starts. The URL contains a password, so prefer the environment variable over the command line option, and keep it out of shared config files.
+
+#### Running on one public port
+
+Some hosts give an app a single public port. Public mode makes Satellite safe to run there:
+```bash
+vgs-satellite> SATELLITE_PUBLIC_PORT=8080 SATELLITE_API_USERNAME=satellite SATELLITE_API_PASSWORD=<a long random password> python app.py
+```
+
+In public mode Satellite listens on the public port, on all interfaces, and serves:
+
+| Path | What happens |
+| --- | --- |
+| `/aliases` and `/aliases/*` | the API, with HTTP Basic auth |
+| `/api/*` | the reverse proxy, with the path unchanged |
+| `/healthz` | 200 with an empty body, no auth |
+| anything else | 404 |
+
+- Satellite refuses to start in public mode without an API username and password. It compares them in constant time.
+- The API and reverse proxy ports listen only on `127.0.0.1`, and the forward proxy does not start.
+- Requests are not kept in memory, so the `/flows` page and audit logs stay empty, and the access log leaves out query strings.
+- The reverse proxy passes the upstream's status, headers and cookies through.
+
+`SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams. It works with public mode on or off.
 
 #### UI
 

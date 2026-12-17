@@ -122,6 +122,44 @@ DEFAULT_CONFIG = SatelliteConfig()
         'DB will be deleted.'
     ),
 )
+@click.option(
+    '--public-port',
+    type=int,
+    envvar='SATELLITE_PUBLIC_PORT',
+    help=(
+        '[env:SATELLITE_PUBLIC_PORT] (default:None) Turns on public mode: '
+        'Satellite serves /aliases (with HTTP Basic auth), /api/* (the reverse '
+        'proxy) and /healthz on this port on all interfaces. The API and '
+        'reverse proxy ports listen only on 127.0.0.1, the forward proxy does '
+        'not start and requests are not kept in memory.'
+    ),
+)
+@click.option(
+    '--api-username',
+    envvar='SATELLITE_API_USERNAME',
+    help=(
+        '[env:SATELLITE_API_USERNAME] (default:None) HTTP Basic auth username '
+        'for the API in public mode.'
+    ),
+)
+@click.option(
+    '--api-password',
+    envvar='SATELLITE_API_PASSWORD',
+    help=(
+        '[env:SATELLITE_API_PASSWORD] (default:None) HTTP Basic auth password '
+        'for the API in public mode. Prefer the env variable: a command line '
+        'option is visible to other users of the host.'
+    ),
+)
+@click.option(
+    '--upstream-url',
+    envvar='SATELLITE_UPSTREAM_URL',
+    help=(
+        '[env:SATELLITE_UPSTREAM_URL] (default:None) Upstream of the reverse '
+        'proxy. When provided it is used instead of the inbound route\'s '
+        'destination_override_endpoint.'
+    ),
+)
 def main(**kwargs):
     set_start_method('fork')  # PyInstaller supports only fork start method
 
