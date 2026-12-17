@@ -6,7 +6,7 @@ from functools import partial
 from multiprocessing import Event as MPEvent, Process, Queue
 from multiprocessing.connection import Connection
 from threading import Event as ThreadingEvent, Thread
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import blinker
 from mitmproxy.addons.view import View
@@ -31,6 +31,8 @@ class ProxyProcess(Process):
         port: int,
         event_queue: Queue,
         cmd_channel: Connection,
+        public: bool = False,
+        upstream_url: Optional[str] = None,
     ):
         super().__init__(name=f'ProxyProcess-{mode.value}')
 
@@ -38,6 +40,8 @@ class ProxyProcess(Process):
         self._port = port
         self._event_queue = event_queue
         self._cmd_channel = cmd_channel
+        self._public = public
+        self._upstream_url = upstream_url
         self._started_event = MPEvent()
 
         self.master: ProxyMaster = None
@@ -75,7 +79,12 @@ class ProxyProcess(Process):
         )
         self._command_listener.start()
 
-        self.master = ProxyMaster(self.mode, self.port)
+        self.master = ProxyMaster(
+            self.mode,
+            self.port,
+            public=self._public,
+            upstream_url=self._upstream_url,
+        )
         self.master.view.sig_view_add.connect(self._sig_flow_add)
         self.master.view.sig_view_remove.connect(self._sig_flow_remove)
         self.master.view.sig_view_update.connect(self._sig_flow_update)
@@ -86,7 +95,10 @@ class ProxyProcess(Process):
 
         signal.signal(signal.SIGINT, signal.SIG_IGN)
 
-        audit_logs.subscribe(self._sig_audit_log)
+        # Audit logs record every request's URL and are kept for as long as
+        # Satellite runs, so public mode does not collect them.
+        if not self._public:
+            audit_logs.subscribe(self._sig_audit_log)
 
         self.master.run()
 

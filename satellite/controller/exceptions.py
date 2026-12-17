@@ -24,6 +24,11 @@ class InternalError(APIError):
         super().__init__(500, 'Internal error')
 
 
+class UnauthorizedError(APIError):
+    def __init__(self):
+        super().__init__(401, 'Unauthorized')
+
+
 class NotFoundError(APIError):
     def __init__(self, message: str):
         super().__init__(404, 'Not found', message)

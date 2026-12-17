@@ -33,7 +33,8 @@ def transform(flow: HTTPFlow, phase: Phase, rule_entry: RuleEntry) -> bool:
                 store_type=AliasStoreType(rule_entry.token_manager),
             ).value
         except RevealFailed as exc:
-            logger.warning(f'Unable to reveal alias {value}: {exc}')
+            # The value may be a sensitive value sent in place of an alias.
+            logger.warning(f'Unable to reveal alias: {exc}')
             return value
 
     config = TransformerConfig(

@@ -34,6 +34,8 @@ class ProxyManager:
         forward_proxy_port: int,
         reverse_proxy_port: int,
         event_handler: Callable,
+        public: bool = False,
+        upstream_url: Optional[str] = None,
     ):
         self._should_stop = Event()
         self._event_queue = Queue()
@@ -42,11 +44,12 @@ class ProxyManager:
         self._flows: Dict[str, ProxyMode] = {}
         self._audit_logs = AuditLogStore()
 
+        proxy_ports = [(ProxyMode.REVERSE, reverse_proxy_port)]
+        if not public:
+            proxy_ports.insert(0, (ProxyMode.FORWARD, forward_proxy_port))
+
         self._proxies: List[Dict[ProxyMode, ManagedProxyProcess]] = {}
-        for mode, port in [
-            (ProxyMode.FORWARD, forward_proxy_port),
-            (ProxyMode.REVERSE, reverse_proxy_port),
-        ]:
+        for mode, port in proxy_ports:
             manager_connection, proxy_connection = Pipe()
             self._proxies[mode] = ManagedProxyProcess(
                 process=ProxyProcess(
@@ -54,6 +57,8 @@ class ProxyManager:
                     port=port,
                     event_queue=self._event_queue,
                     cmd_channel=proxy_connection,
+                    public=public,
+                    upstream_url=upstream_url,
                 ),
                 cmd_channel=manager_connection,
             )

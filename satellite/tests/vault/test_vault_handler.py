@@ -1,10 +1,12 @@
 from unittest.mock import Mock, call
 
+import pytest
 from freezegun import freeze_time
 
 from satellite.audit_logs import records
 from satellite.ctx import ProxyContext
 from satellite.proxy import ProxyMode
+from satellite.routes import Operation, Phase
 from satellite.vault.vault_handler import VaultFlows
 from ..factories import RouteFactory, RuleEntryFactory, load_flow
 
@@ -173,3 +175,42 @@ def test_operations(monkeypatch):
         'route_id': route.id,
         'filters': [{'id': rule_entry.id, 'operation_applied': True}],
     }
+
+
+@pytest.mark.parametrize(
+    'public, status, operation, applied',
+    [
+        (True, 401, Operation.ENRICH, False),
+        (True, 500, Operation.ENRICH, False),
+        (True, 399, Operation.ENRICH, True),
+        (True, 401, Operation.REDACT, True),
+        (False, 401, Operation.ENRICH, True),
+    ],
+)
+def test_public_mode_reveals_nothing_in_error_responses(
+    monkeypatch,
+    public,
+    status,
+    operation,
+    applied,
+):
+    route = RouteFactory()
+    rule_entry = RuleEntryFactory(phase=Phase.RESPONSE, operation=operation)
+
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.ctx.get_proxy_context',
+        Mock(return_value=ProxyContext(mode=ProxyMode.REVERSE, port=9098)),
+    )
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(return_value=(route, [rule_entry])),
+    )
+    monkeypatch.setattr('satellite.vault.vault_handler.transform', mock_transform)
+    monkeypatch.setattr('satellite.vault.vault_handler.audit_logs.emit', Mock())
+
+    flow = load_flow('http_raw')
+    flow.response.status_code = status
+
+    VaultFlows(public=public).response(flow)
+
+    assert getattr(flow, 'transformed', False) == applied

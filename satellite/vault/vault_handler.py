@@ -6,7 +6,7 @@ from mitmproxy.http import HTTPFlow
 from satellite import audit_logs, ctx, db
 from satellite.aliases import RedactFailed, RevealFailed
 from satellite.operations.pipeline import build_pipeline
-from satellite.routes import Phase
+from satellite.routes import Operation, Phase
 from satellite.routes.matcher import match_route
 from satellite.transformers.manager import transform
 
@@ -14,6 +14,9 @@ logger = logging.getLogger()
 
 
 class VaultFlows:
+    def __init__(self, public: bool = False):
+        self._public = public
+
     def serverconnect(self, conn: ServerConnection):
         conn.rfile.start_log()
         conn.wfile.start_log()
@@ -90,9 +93,19 @@ class VaultFlows:
         if not route:
             return
 
+        # In public mode anyone can call the reverse proxy, and an upstream's
+        # error may echo the request, so reveals would hand out values.
+        skip_reveals = (
+            self._public
+            and phase == Phase.RESPONSE
+            and flow.response.status_code >= 400
+        )
+
         match_details = {'filters': [], 'route_id': route.id}
         matched_filters = match_details['filters']
         for fltr in filters:
+            if skip_reveals and fltr.operation == Operation.ENRICH:
+                continue
             if fltr.has_operations:
                 pipeline = build_pipeline(fltr)
                 pipeline.evaluate(flow, phase)

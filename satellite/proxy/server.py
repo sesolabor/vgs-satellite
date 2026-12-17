@@ -1,5 +1,6 @@
 import logging
 from copy import copy
+from typing import Optional
 
 from mitmproxy.proxy.config import ProxyConfig
 from mitmproxy.proxy.server import (
@@ -17,6 +18,10 @@ logger = logging.getLogger()
 
 
 class ProxyServer(BaseProxyServer):
+    def __init__(self, config: ProxyConfig, upstream_url: Optional[str] = None):
+        super().__init__(config)
+        self._upstream_url = upstream_url
+
     def handle_client_connection(self, conn, client_address):
         config = self.config
 
@@ -40,6 +45,8 @@ class ProxyServer(BaseProxyServer):
         # the DB.
         try:
             routes = route_manager.get_all_by_type(is_outbound=False)
-            return routes and routes[0].destination_override_endpoint
+            return routes and (
+                self._upstream_url or routes[0].destination_override_endpoint
+            )
         finally:
             db.end_transaction()

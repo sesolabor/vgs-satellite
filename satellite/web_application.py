@@ -1,12 +1,18 @@
 import asyncio
 import logging
+import re
 import signal
+import traceback
 from functools import partial
 from pathlib import Path
+from typing import List, Tuple
 
 from tornado import autoreload
+from tornado.httpclient import AsyncHTTPClient, HTTPRequest
+from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
-from tornado.web import Application, StaticFileHandler
+from tornado.log import app_log
+from tornado.web import Application, HTTPError, RequestHandler, StaticFileHandler
 
 from .config import SatelliteConfig
 from .controller import (
@@ -23,6 +29,26 @@ from .spec import build_openapi_spec
 
 
 logger = logging.getLogger()
+access_logger = logging.getLogger('tornado.access')
+
+# Headers that describe one hop's connection, not the message itself. Tornado's
+# server has already answered an Expect header.
+HOP_BY_HOP_HEADERS = frozenset(
+    {
+        'connection',
+        'expect',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+    }
+)
+
+# The characters Tornado refuses in a header value.
+CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f]')
 
 
 class IndexHandler(BaseHandler):
@@ -50,6 +76,159 @@ class NotFoundHandler(BaseHandler):
         # so we don't need to check the xsrf token.  This allows POSTs
         # to the wrong url to return a 404 instead of 403.
         pass
+
+
+class QuietErrorsMixin:
+    """
+    Tornado logs a failed request with its full URI and the error's message,
+    both of which may hold sensitive values. This logs only where it failed:
+    the path, the error's type and the stack, never the error's message.
+    """
+
+    def log_exception(self, typ, value, tb):
+        if isinstance(value, HTTPError):
+            return  # The access log records the status.
+        app_log.error(
+            'Uncaught exception in %s %s: %s\nTraceback (most recent call last):\n%s',
+            self.request.method,
+            _loggable_path(self.request.path),
+            typ.__name__,
+            ''.join(traceback.format_tb(tb)).rstrip(),
+        )
+
+
+class PublicAliasesHandler(QuietErrorsMixin, alias_handlers.AliasesHandler):
+    pass
+
+
+class PublicAliasHandler(QuietErrorsMixin, alias_handlers.AliasHandler):
+    pass
+
+
+class PublicNotFoundHandler(QuietErrorsMixin, NotFoundHandler):
+    pass
+
+
+class HealthHandler(RequestHandler):
+    def get(self):
+        self.finish()
+
+    head = get
+
+
+class _AnyMethod:
+    def __contains__(self, method: str) -> bool:
+        return True
+
+
+class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
+    """Passes a request to the reverse proxy and its response back as is."""
+
+    # Tornado answers 405 to a method outside SUPPORTED_METHODS, and once
+    # prepare() has finished the request it calls no handler method, so every
+    # method is proxied, whatever its name.
+    SUPPORTED_METHODS = _AnyMethod()
+
+    def initialize(self, reverse_proxy_port: int, http_client: AsyncHTTPClient):
+        self._reverse_proxy_port = reverse_proxy_port
+        self._http_client = http_client
+
+    async def prepare(self):
+        request = self.request
+        try:
+            response = await self._http_client.fetch(
+                HTTPRequest(
+                    f'http://127.0.0.1:{self._reverse_proxy_port}{request.uri}',
+                    method=request.method,
+                    headers=HTTPHeaders(_end_to_end_headers(request.headers)),
+                    body=(
+                        request.body
+                        if request.body or request.method in ('PATCH', 'POST', 'PUT')
+                        else None
+                    ),
+                    allow_nonstandard_methods=True,
+                    decompress_response=False,
+                    follow_redirects=False,
+                    request_timeout=300,
+                ),
+                raise_error=False,
+            )
+        except Exception as exc:  # The reverse proxy did not answer.
+            logger.error(f'No answer from the reverse proxy: {type(exc).__name__}')
+            self.send_error(502)
+            return
+
+        self.set_status(response.code, response.reason)
+        for name in ['Content-Type', 'Date', 'Server']:
+            self.clear_header(name)
+        for name, value in _end_to_end_headers(response.headers):
+            # Tornado refuses control characters in a header value, so they
+            # are passed as spaces, the same as a tab is whitespace there.
+            self.add_header(name, CONTROL_CHARACTERS.sub(' ', value))
+        if response.body:
+            self.write(response.body)
+        self.finish()
+
+    def compute_etag(self):
+        return None  # Only the upstream's own ETag is passed through.
+
+
+def _end_to_end_headers(headers: HTTPHeaders) -> List[Tuple[str, str]]:
+    return [
+        (name, value)
+        for name, value in headers.get_all()
+        if name.lower() not in HOP_BY_HOP_HEADERS
+    ]
+
+
+class PublicApplication(Application):
+    """
+    Serves on one port what a client of Satellite needs: the alias API, behind
+    HTTP Basic auth, and the reverse proxy. Every other path is not found.
+    """
+
+    def __init__(self, config: SatelliteConfig):
+        credentials = {'credentials': (config.api_username, config.api_password)}
+        reverse_proxy = {
+            'reverse_proxy_port': config.reverse_proxy_port,
+            # Tornado's shared client runs only 10 requests at once and fails
+            # the rest after 20 seconds in its queue.
+            'http_client': AsyncHTTPClient(force_instance=True, max_clients=1000),
+        }
+        super().__init__(
+            handlers=[
+                (r'/aliases', PublicAliasesHandler, credentials),
+                (r'/aliases/(?P<public_alias>.+)', PublicAliasHandler, credentials),
+                (r'/api/.*', ReverseProxyHandler, reverse_proxy),
+                (r'/healthz', HealthHandler),
+            ],
+            default_handler_class=PublicNotFoundHandler,
+            log_function=_log_public_request,
+        )
+
+
+def _log_public_request(handler: RequestHandler):
+    status = handler.get_status()
+    if status < 400:
+        log_method = access_logger.info
+    elif status < 500:
+        log_method = access_logger.warning
+    else:
+        log_method = access_logger.error
+    request = handler.request
+    log_method(
+        '%d %s %s %.2fms',
+        status,
+        request.method,
+        _loggable_path(request.path),
+        1000.0 * request.request_time(),
+    )
+
+
+def _loggable_path(path: str) -> str:
+    # Unlike Tornado's own log, leaves out the query string, which may hold
+    # sensitive values, and the alias in /aliases/<alias>.
+    return '/aliases/<alias>' if path.startswith('/aliases/') else path
 
 
 class WebApplication(Application):
@@ -100,6 +279,8 @@ class WebApplication(Application):
                 self._proxy_event_handler,
                 loop=asyncio.get_event_loop(),
             ),
+            public=self.config.public,
+            upstream_url=self.config.upstream_url,
         )
 
     def _proxy_event_handler(self, event, loop):
@@ -118,7 +299,12 @@ class WebApplication(Application):
 
         self.proxy_manager.start()
 
-        self.listen(self.config.web_server_port)
+        if self.config.public:
+            self.listen(self.config.web_server_port, address='127.0.0.1')
+            PublicApplication(self.config).listen(self.config.public_port)
+            logger.info(f'Public server listening at {self.config.public_port} port.')
+        else:
+            self.listen(self.config.web_server_port)
         logger.info(f'Web server listening at {self.config.web_server_port} port.')
         IOLoop.current().start()
 

@@ -1,0 +1,493 @@
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from tornado.httpclient import HTTPClient
+from tornado.testing import AsyncHTTPTestCase
+from tornado.web import Application, RequestHandler
+
+from satellite.config import SatelliteConfig
+from satellite.web_application import PublicApplication, QuietErrorsMixin
+
+
+APP_PATH = Path(__file__).parents[2] / 'app.py'
+USERNAME = 'satellite-user'
+PASSWORD = 'correct-horse-battery'
+SSN = '123-45-6789'
+ALL_INTERFACES = {'00000000', '00000000000000000000000000000000'}
+LOOPBACK = '0100007F'
+
+ROUTES_YAML = """data:
+- attributes:
+    destination_override_endpoint: 'http://unused.invalid'
+    entries:
+{entries}
+    host_endpoint: '.*'
+    protocol: http
+    source_endpoint: '*'
+    tags: {{}}
+    transport: HTTP
+  id: 3f0b6c1e-6a52-4d0f-9d55-2f6f0d4b7a10
+  type: rule_chain
+version: 1
+"""
+
+ROUTE_ENTRY = """    - classifiers: {{}}
+      config:
+        condition: AND
+        rules:
+        - expression:
+            field: PathInfo
+            operator: equals
+            type: string
+            values: ['{path}']
+      id_selector: null
+      operation: {operation}
+      operations: null
+      phase: {phase}
+      public_token_generator: UUID
+      targets: [body]
+      token_manager: PERSISTENT
+      transformer: JSON_PATH
+      transformer_config: ['$.ssn']
+"""
+
+
+class FakeUpstream(BaseHTTPRequestHandler):
+    """Echoes the request body, with the status asked for in X-Answer."""
+
+    received_bodies = []
+
+    def do_GET(self):
+        self._respond(200, b'hello')
+
+    def _answer_with_method(self):
+        self._respond(207, self.command.encode())
+
+    do_FINISH = do_FLUSH = do_PROPFIND = do_WRITE = _answer_with_method
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        self.received_bodies.append(body)
+        self._respond(int(self.headers.get('X-Answer', 201)), body)
+
+    def _respond(self, status: int, body: bytes):
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Upstream', 'fake')
+        self.send_header('X-Tab', 'a\tb')
+        self.send_header('Set-Cookie', 'first=1; Path=/')
+        self.send_header('Set-Cookie', 'second=2; Path=/')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def _run_satellite(tmp_path: Path, **env) -> subprocess.Popen:
+    log = open(tmp_path / 'satellite.log', 'wb')
+    return subprocess.Popen(
+        [sys.executable, str(APP_PATH)],
+        env={
+            **{
+                name: value
+                for name, value in os.environ.items()
+                if not name.startswith('SATELLITE_')
+            },
+            'SATELLITE_DIR': str(tmp_path),
+            'SATELLITE_DB_PATH': str(tmp_path / 'db.sqlite'),
+            **env,
+        },
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+
+
+@pytest.fixture(scope='module')
+def satellite(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('public-mode')
+
+    upstream = ThreadingHTTPServer(('127.0.0.1', 0), FakeUpstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+    entries = ''.join(
+        ROUTE_ENTRY.format(path=path, operation=operation, phase=phase)
+        for path, operation, phase in [
+            ('/api/save', 'REDACT', 'REQUEST'),
+            ('/api/reveal', 'ENRICH', 'REQUEST'),
+            ('/api/show', 'ENRICH', 'RESPONSE'),
+        ]
+    )
+    routes_path = tmp_path / 'routes.yml'
+    routes_path.write_text(ROUTES_YAML.format(entries=entries))
+
+    ports = {
+        'public': _free_port(),
+        'api': _free_port(),
+        'reverse': _free_port(),
+        'forward': _free_port(),
+    }
+    proc = _run_satellite(
+        tmp_path,
+        SATELLITE_PUBLIC_PORT=str(ports['public']),
+        SATELLITE_API_PORT=str(ports['api']),
+        SATELLITE_REVERSE_PROXY_PORT=str(ports['reverse']),
+        SATELLITE_FORWARD_PROXY_PORT=str(ports['forward']),
+        SATELLITE_API_USERNAME=USERNAME,
+        SATELLITE_API_PASSWORD=PASSWORD,
+        SATELLITE_ROUTES_PATH=str(routes_path),
+        SATELLITE_UPSTREAM_URL=f'http://127.0.0.1:{upstream.server_port}',
+    )
+    client = HTTPClient()
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                client.fetch(f'http://127.0.0.1:{ports["public"]}/healthz')
+                break
+            except ConnectionRefusedError:
+                pass
+            assert proc.poll() is None, (tmp_path / 'satellite.log').read_text()
+            assert time.monotonic() < deadline, 'Satellite did not start.'
+            time.sleep(0.5)
+
+        yield {
+            'client': client,
+            'log_path': tmp_path / 'satellite.log',
+            'ports': ports,
+            'url': f'http://127.0.0.1:{ports["public"]}',
+        }
+    finally:
+        client.close()
+        proc.terminate()
+        proc.wait(10)
+        upstream.shutdown()
+
+
+def _fetch(satellite, path, auth=None, **kwargs):
+    headers = kwargs.pop('headers', {})
+    if auth:
+        encoded = base64.b64encode(':'.join(auth).encode()).decode()
+        headers['Authorization'] = f'Basic {encoded}'
+    return satellite['client'].fetch(
+        satellite['url'] + path,
+        headers=headers,
+        raise_error=False,
+        **kwargs,
+    )
+
+
+def _post_json(satellite, path, data, **kwargs):
+    return _fetch(
+        satellite,
+        path,
+        method='POST',
+        body=json.dumps(data),
+        headers={'Content-Type': 'application/json', **kwargs.pop('headers', {})},
+        **kwargs,
+    )
+
+
+AUTHS = {
+    'no password': None,
+    'wrong password': (USERNAME, 'wrong'),
+    'wrong username': ('wrong', PASSWORD),
+    'right password': (USERNAME, PASSWORD),
+}
+
+
+@pytest.mark.parametrize('auth', AUTHS.values(), ids=AUTHS.keys())
+def test_aliases_need_the_password(satellite, auth):
+    authorized = auth == (USERNAME, PASSWORD)
+
+    response = _post_json(
+        satellite,
+        '/aliases',
+        {'data': [{'value': SSN, 'format': 'UUID'}]},
+        auth=auth,
+    )
+    if not authorized:
+        assert response.code == 401
+        assert response.headers['WWW-Authenticate'] == 'Basic realm="Satellite"'
+        assert SSN not in response.body.decode()
+        for path in ['/aliases?q=tok_unknown', '/aliases/tok_unknown']:
+            assert _fetch(satellite, path, auth=auth).code == 401
+        return
+
+    assert response.code == 200
+    alias = json.loads(response.body)['data'][0]['aliases'][0]['alias']
+    for path in [f'/aliases?q={alias}', f'/aliases/{alias}']:
+        response = _fetch(satellite, path, auth=auth)
+        assert response.code == 200
+        assert SSN in response.body.decode()
+
+
+@pytest.mark.parametrize('auth', AUTHS.values(), ids=AUTHS.keys())
+def test_health_and_proxy_need_no_password(satellite, auth):
+    for method in ['GET', 'HEAD']:
+        response = _fetch(satellite, '/healthz', auth=auth, method=method)
+        assert response.code == 200
+        assert response.body == b''
+    response = _post_json(satellite, '/api/save', {'ssn': SSN}, auth=auth)
+    assert response.code == 201
+
+
+def test_basic_auth_allows_several_spaces(satellite):
+    encoded = base64.b64encode(f'{USERNAME}:{PASSWORD}'.encode()).decode()
+    response = _fetch(
+        satellite,
+        '/aliases?q=tok_unknown',
+        headers={'Authorization': f'Basic   {encoded}'},
+    )
+    assert response.code == 200
+
+
+@pytest.mark.parametrize('auth', AUTHS.values(), ids=AUTHS.keys())
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/',
+        '/api',
+        '/flows',
+        '/flows.json',
+        '/logs/1',
+        '/route',
+        '/updates',
+        '/spec.json',
+        '/spec.yaml',
+        '/apidocs/',
+    ],
+)
+def test_other_paths_are_not_found(satellite, path, auth):
+    assert _fetch(satellite, path, auth=auth).code == 404
+
+
+def test_save_and_reveal_through_the_proxy(satellite):
+    FakeUpstream.received_bodies.clear()
+
+    response = _post_json(satellite, '/api/save', {'ssn': SSN, 'name': 'Ann'})
+
+    assert response.code == 201
+    assert response.headers['X-Upstream'] == 'fake'
+    assert response.headers.get_list('Set-Cookie') == [
+        'first=1; Path=/',
+        'second=2; Path=/',
+    ]
+    token = json.loads(response.body)['ssn']
+    assert token != SSN
+    assert SSN.encode() not in FakeUpstream.received_bodies[-1]
+
+    response = _post_json(satellite, '/api/reveal', {'ssn': token})
+    assert response.code == 201
+    assert json.loads(response.body) == {'ssn': SSN}
+
+
+@pytest.mark.parametrize('status', [201, 401, 500])
+def test_upstream_errors_reveal_nothing(satellite, status):
+    response = _post_json(satellite, '/api/save', {'ssn': SSN})
+    token = json.loads(response.body)['ssn']
+
+    # The route reveals the SSN in the response, and the upstream echoes the
+    # request, so a reveal on an error would give the value to anyone.
+    response = _post_json(
+        satellite,
+        '/api/show',
+        {'ssn': token},
+        headers={'X-Answer': str(status)},
+    )
+
+    assert response.code == status
+    assert json.loads(response.body) == {'ssn': SSN if status < 400 else token}
+
+
+def test_proxy_passes_responses_unchanged(satellite):
+    response = _fetch(satellite, '/api/get')
+    assert response.code == 200
+    assert response.body == b'hello'
+    assert response.headers['X-Tab'] == 'a b'
+    assert 'Etag' not in response.headers
+
+    # Satellite adds no ETag of its own, so it never turns a 200 into a 304.
+    response = _fetch(satellite, '/api/get', headers={'If-None-Match': '*'})
+    assert response.code == 200
+    assert response.body == b'hello'
+
+    # Including methods named like Tornado's own handler methods.
+    for method in ['PROPFIND', 'FLUSH', 'FINISH', 'WRITE']:
+        response = _fetch(
+            satellite,
+            '/api/get',
+            method=method,
+            allow_nonstandard_methods=True,
+        )
+        assert response.code == 207
+        assert response.body == method.encode()
+
+    error = {'error': 'upstream timeout'}
+    response = _post_json(satellite, '/api/save', error, headers={'X-Answer': '599'})
+    assert response.code == 599
+    assert json.loads(response.body) == error
+
+
+def test_large_body_through_the_proxy(satellite):
+    padding = 'x' * 5_000_000
+    # Clients such as curl ask the server to confirm before a large body.
+    response = _post_json(
+        satellite,
+        '/api/save',
+        {'ssn': SSN, 'padding': padding},
+        expect_100_continue=True,
+    )
+    assert response.code == 201
+    body = json.loads(response.body)
+    assert body['padding'] == padding
+    assert body['ssn'] != SSN
+
+
+def test_nothing_is_kept_or_logged(satellite):
+    for _ in range(3):
+        _post_json(satellite, '/api/save', {'ssn': SSN})
+    _post_json(satellite, f'/api/save?ssn={SSN}', {})
+    _post_json(
+        satellite,
+        '/aliases',
+        {'data': [{'value': SSN, 'format': 'UUID'}]},
+        auth=(USERNAME, PASSWORD),
+    )
+    # Requests that fail, with a value where a token or nothing belongs.
+    _post_json(satellite, '/api/reveal', {'ssn': SSN})
+    _fetch(satellite, f'/flows?ssn={SSN}')
+    _fetch(satellite, f'/aliases?ssn={SSN}', auth=(USERNAME, PASSWORD))
+    _fetch(satellite, f'/aliases/{SSN}', auth=(USERNAME, PASSWORD))
+
+    response = satellite['client'].fetch(
+        f'http://127.0.0.1:{satellite["ports"]["api"]}/flows'
+    )
+    assert json.loads(response.body) == []
+
+    log = satellite['log_path'].read_text()
+    assert '/api/save' in log  # Requests are logged, without their contents.
+    for secret in [
+        SSN,
+        PASSWORD,
+        base64.b64encode(f'{USERNAME}:{PASSWORD}'.encode()).decode(),
+        'Authorization',
+    ]:
+        assert secret not in log
+
+
+def test_only_the_public_port_listens_on_all_interfaces(
+    satellite,
+    listening_addresses,
+):
+    ports = satellite['ports']
+    assert listening_addresses(ports['public']) & ALL_INTERFACES
+    for port in [ports['api'], ports['reverse']]:
+        addresses = listening_addresses(port)
+        assert LOOPBACK in addresses
+        assert not addresses & ALL_INTERFACES
+    assert listening_addresses(ports['forward']) == set()
+
+
+class TestReverseProxyDown(AsyncHTTPTestCase):
+    def get_app(self):
+        return PublicApplication(
+            SatelliteConfig(
+                api_password=PASSWORD,
+                api_username=USERNAME,
+                public_port=1,
+                reverse_proxy_port=_free_port(),  # Nothing listens there.
+            )
+        )
+
+    def test_answers_502_without_logging_the_query(self):
+        with self.assertLogs() as logs:
+            response = self.fetch(f'/api/save?ssn={SSN}')
+        self.assertEqual(response.code, 502)
+        self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+class ControlCharacterUpstream(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.send_header('X-Value', f'{SSN}\x01\x1fend')
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class TestReverseProxyHeaders(AsyncHTTPTestCase):
+    def setUp(self):
+        self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), ControlCharacterUpstream)
+        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        self.upstream.shutdown()
+        self.upstream.server_close()
+
+    def get_app(self):
+        return PublicApplication(
+            SatelliteConfig(
+                api_password=PASSWORD,
+                api_username=USERNAME,
+                public_port=1,
+                reverse_proxy_port=self.upstream.server_port,
+            )
+        )
+
+    def test_passes_control_characters_as_spaces(self):
+        with self.assertLogs() as logs:
+            response = self.fetch('/api/get')
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.headers['X-Value'], f'{SSN}  end')
+        self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+class CrashingHandler(QuietErrorsMixin, RequestHandler):
+    def get(self):
+        raise ValueError(f'Bad value: {SSN}')
+
+
+class TestQuietErrors(AsyncHTTPTestCase):
+    def get_app(self):
+        return Application([(r'/crash', CrashingHandler)])
+
+    def test_logs_a_crash_without_its_message(self):
+        with self.assertLogs() as logs:
+            response = self.fetch('/crash')
+        self.assertEqual(response.code, 500)
+        log = '\n'.join(logs.output)
+        self.assertIn('Uncaught exception in GET /crash: ValueError', log)
+        self.assertIn("raise ValueError(f'Bad value: {SSN}')", log)  # The stack.
+        self.assertNotIn(SSN, log)
+
+
+def test_refuses_to_start_without_a_password(tmp_path):
+    proc = _run_satellite(
+        tmp_path,
+        SATELLITE_PUBLIC_PORT=str(_free_port()),
+        SATELLITE_API_USERNAME=USERNAME,
+    )
+
+    assert proc.wait(30) != 0
+    assert 'SATELLITE_API_PASSWORD' in (tmp_path / 'satellite.log').read_text()
