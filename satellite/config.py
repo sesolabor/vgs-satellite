@@ -67,11 +67,24 @@ def configure(config_path: str = None, **kwargs):
             'An API username and password (SATELLITE_API_USERNAME and '
             'SATELLITE_API_PASSWORD) are required when the public port is set.'
         )
+    if (config.api_username or config.api_password) and not config.public:
+        # The API checks them only in public mode, so without the public port
+        # it would answer anyone.
+        raise InvalidConfigError(
+            'An API username or password (SATELLITE_API_USERNAME or '
+            'SATELLITE_API_PASSWORD) is set, but the API checks them only when '
+            'the public port (SATELLITE_PUBLIC_PORT) is set. Set the public '
+            'port, or remove the username and password.'
+        )
     if config.upstream_url:
         try:
             server_spec.parse(config.upstream_url)
-        except ValueError as exc:
-            raise InvalidConfigError(f'Invalid upstream URL: {exc}') from exc
+        except ValueError:
+            # The parser's message quotes the URL, which may hold a password.
+            raise InvalidConfigError(
+                'Invalid upstream URL. It takes a scheme, host and port, '
+                'without a path, such as https://app.example.com:443.'
+            ) from None
 
     global __config
     __config = config
