@@ -11,13 +11,18 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from tornado.httpclient import HTTPClient
+from tornado import gen
+from tornado.httpclient import AsyncHTTPClient, HTTPClient
 from tornado.httputil import HTTPHeaders
 from tornado.testing import AsyncHTTPTestCase
 from tornado.web import Application, RequestHandler
 
 from satellite.config import SatelliteConfig
-from satellite.web_application import PublicApplication, QuietErrorsMixin
+from satellite.web_application import (
+    MAX_BODY_SIZE,
+    PublicApplication,
+    QuietErrorsMixin,
+)
 
 
 APP_PATH = Path(__file__).parents[2] / 'app.py'
@@ -461,6 +466,37 @@ def test_upstream_url_without_routes(tmp_path):
         upstream.server_close()
 
 
+def _status_line(satellite, headers: bytes) -> bytes:
+    with socket.create_connection(('127.0.0.1', satellite['ports']['public'])) as sock:
+        sock.sendall(
+            b'POST /api/save HTTP/1.1\r\nHost: satellite\r\n' + headers + b'\r\n'
+        )
+        return sock.makefile('rb').readline()
+
+
+@pytest.mark.parametrize(
+    'content_length',
+    [b'\xb2', b'9' * 5000],
+    ids=['non-ASCII digit', '5000 digits'],
+)
+def test_malformed_content_length_is_a_bad_request(satellite, content_length):
+    status = _status_line(satellite, b'Content-Length: ' + content_length + b'\r\n')
+    assert status.startswith(b'HTTP/1.1 400 ')
+
+
+@pytest.mark.parametrize(
+    'content_length',
+    [b'+104857601', b'104857601, 104857601'],
+    ids=['with a sign', 'repeated'],
+)
+def test_declared_large_body_is_refused_before_it_is_sent(satellite, content_length):
+    status = _status_line(
+        satellite,
+        b'Content-Length: ' + content_length + b'\r\nExpect: 100-continue\r\n',
+    )
+    assert status.startswith(b'HTTP/1.1 413 ')
+
+
 class TestReverseProxyDown(AsyncHTTPTestCase):
     def get_app(self):
         return PublicApplication(
@@ -539,13 +575,13 @@ class SizedUpstream(BaseHTTPRequestHandler):
         pass
 
 
-class TestReverseProxyLimits(AsyncHTTPTestCase):
-    LIMIT = 1000
+class SizedUpstreamTestCase(AsyncHTTPTestCase):
+    PATCHES = {}  # Names in satellite.web_application, and their test values.
 
     def setUp(self):
         self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), SizedUpstream)
         threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
-        for name, value in [('MAX_BODY_SIZE', self.LIMIT), ('REQUEST_TIMEOUT', 1)]:
+        for name, value in self.PATCHES.items():
             patcher = mock.patch(f'satellite.web_application.{name}', value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -565,6 +601,11 @@ class TestReverseProxyLimits(AsyncHTTPTestCase):
                 reverse_proxy_port=self.upstream.server_port,
             )
         )
+
+
+class TestReverseProxyLimits(SizedUpstreamTestCase):
+    LIMIT = 1000
+    PATCHES = {'MAX_BODY_SIZE': LIMIT, 'REQUEST_TIMEOUT': 1}
 
     def test_request_body_up_to_the_limit(self):
         body = b'x' * self.LIMIT
@@ -603,6 +644,65 @@ class TestReverseProxyLimits(AsyncHTTPTestCase):
         response = self.fetch('/api/0', headers={'X-Delay': '2'})
         self.assertEqual(response.code, 504)
         self.assertIn(b'did not answer within 1 seconds', response.body)
+
+
+class TestReverseProxyRealSizeLimit(SizedUpstreamTestCase):
+    # Tornado's own limits are as large as Satellite's, so only the real one
+    # shows that Satellite's clear answers come first.
+
+    def test_chunked_request_body_over_the_limit(self):
+        async def produce(write):
+            for _ in range(MAX_BODY_SIZE // 2 ** 20):
+                await write(b'x' * 2 ** 20)
+            await write(b'x')
+
+        response = self.fetch(
+            '/api/echo',
+            method='POST',
+            body_producer=produce,
+            headers={'Transfer-Encoding': 'chunked'},
+        )
+        self.assertEqual(response.code, 413)
+        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+
+    def test_response_over_the_limit(self):
+        response = self.fetch(f'/api/{MAX_BODY_SIZE + 1}')
+        self.assertEqual(response.code, 502)
+        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+
+
+class TestReverseProxyQueue(SizedUpstreamTestCase):
+    PATCHES = {'REQUEST_TIMEOUT': 1}
+
+    def get_app(self):
+        # One request at a time, and a queue timeout shorter than the request
+        # timeout, as Tornado's 20 seconds are shorter than Satellite's 300.
+        def one_client(**kwargs):
+            return AsyncHTTPClient(
+                **{**kwargs, 'max_clients': 1, 'defaults': {'connect_timeout': 0.5}}
+            )
+
+        with mock.patch('satellite.web_application.AsyncHTTPClient', one_client):
+            return super().get_app()
+
+    def test_only_a_slow_upstream_is_a_timeout(self):
+        async def fetch_both():
+            slow = self.http_client.fetch(
+                self.get_url('/api/0'),
+                headers={'X-Delay': '2'},
+                raise_error=False,
+            )
+            await gen.sleep(0.2)
+            queued = await self.http_client.fetch(
+                self.get_url('/api/0'),
+                raise_error=False,
+            )
+            return await slow, queued
+
+        slow, queued = self.io_loop.run_sync(fetch_both)
+        self.assertEqual(slow.code, 504)
+        # It never reached the upstream, so it is not the upstream's timeout.
+        self.assertEqual(queued.code, 502)
 
 
 class CrashingHandler(QuietErrorsMixin, RequestHandler):

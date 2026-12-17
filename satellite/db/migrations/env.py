@@ -12,13 +12,17 @@ alembic_cfg = context.config
 
 engine = db.get_engine()
 if engine is None:
-    # Like the app, take the DB from the environment over the config file.
+    # Like the app, take the DB from the environment over the config file,
+    # and the settings the config checks together with the API credentials.
     sat_config = sat_configure(
         **{
             name: os.environ[env_var]
             for name, env_var in [
                 ('db_path', 'SATELLITE_DB_PATH'),
                 ('db_url', 'SATELLITE_DB_URL'),
+                ('public_port', 'SATELLITE_PUBLIC_PORT'),
+                ('api_username', 'SATELLITE_API_USERNAME'),
+                ('api_password', 'SATELLITE_API_PASSWORD'),
             ]
             if os.environ.get(env_var)
         }

@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import traceback
 from pathlib import Path
 
@@ -114,3 +117,44 @@ def test_db_at_first_revision_is_upgraded(tmp_path):
     assert {'expires_at', 'public_alias'} <= columns
     columns = {column['name'] for column in inspect(engine).get_columns('rule_entries')}
     assert {'operations', 'transformer_config_map'} <= columns
+
+
+def test_migrations_check_credentials_with_the_public_port_from_env(tmp_path):
+    # The API username is in the config file and the public port in the env,
+    # which the app accepts, so the migrations must too.
+    (tmp_path / 'config.yml').write_text('api_username: satellite\n')
+    alembic_ini = tmp_path / 'alembic.ini'
+    alembic_ini.write_text(
+        '[alembic]\n'
+        f'script_location = {Path(db.__file__).parent / "migrations"}\n'
+        '[loggers]\nkeys = root\n'
+        '[handlers]\nkeys =\n'
+        '[formatters]\nkeys =\n'
+        '[logger_root]\nlevel = WARN\nhandlers =\n'
+    )
+    script = (
+        'import sys\n'
+        'from alembic import command\n'
+        'from alembic.config import Config\n'
+        'command.stamp(Config(sys.argv[1]), "head")\n'
+    )
+
+    result = subprocess.run(
+        [sys.executable, '-c', script, str(alembic_ini)],
+        env={
+            **{
+                name: value
+                for name, value in os.environ.items()
+                if not name.startswith('SATELLITE_')
+            },
+            'PYTHONPATH': str(Path(db.__file__).parents[2]),
+            'SATELLITE_DIR': str(tmp_path),
+            'SATELLITE_DB_PATH': str(tmp_path / 'db.sqlite'),
+            'SATELLITE_PUBLIC_PORT': '8080',
+            'SATELLITE_API_PASSWORD': 'password',
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr

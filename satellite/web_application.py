@@ -156,8 +156,13 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
         # first with a bare 400.
         self.request.connection.set_max_body_size(sys.maxsize)
         self._method = self.request.method
+        # Parsed as Tornado parses it, which answers 400 when it can't.
         content_length = self.request.headers.get('Content-Length', '')
-        if content_length.isdigit() and int(content_length) > MAX_BODY_SIZE:
+        try:
+            declared_size = int(content_length.split(',')[0])
+        except ValueError:
+            declared_size = 0
+        if declared_size > MAX_BODY_SIZE:
             self._refuse_large_body()
             return
         # Once the body has arrived, Tornado calls the handler method named
@@ -202,7 +207,13 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
                 ),
                 raise_error=False,
             )
-        except HTTPTimeoutError:
+        except HTTPTimeoutError as exc:
+            if exc.message != 'Timeout during request':
+                # The request waited in the client's queue or for a connection
+                # to the reverse proxy, which did not answer.
+                logger.error('No answer from the reverse proxy: HTTPTimeoutError')
+                self.send_error(502)
+                return
             self._answer_with_error(
                 504,
                 f'The upstream did not answer within {REQUEST_TIMEOUT} seconds.',

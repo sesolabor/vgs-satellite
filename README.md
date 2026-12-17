@@ -191,13 +191,13 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 
 | Limit | Value | When it is passed |
 | --- | --- | --- |
-| Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message |
+| Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message, and the connection closes |
 | Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message |
 | Time for the upstream to answer in full | 300 seconds | 504 with a plain text message |
 
-A streamed response, such as server-sent events, long polling or a chunked download, reaches the client only once the upstream has finished it. `/api/*` does not support WebSockets or other protocol upgrades: it removes the `Upgrade` and `Connection` headers, so the upstream sees an ordinary request. Use the reverse proxy port for these where it is reachable.
+A client that sends a large body without first waiting for `Expect: 100-continue` may see the connection close before it reads the 413. A streamed response, such as server-sent events, long polling or a chunked download, reaches the client only once the upstream has finished it. `/api/*` does not support WebSockets or other protocol upgrades: it removes the `Upgrade` and `Connection` headers, so the upstream sees an ordinary request. Use the reverse proxy port for these where it is reachable.
 
-**Every endpoint that reveals values must refuse callers who are not logged in.** Anyone can call `/api/*`, and Satellite does not check who they are. A route filter that reveals values in the response (an `ENRICH` filter in the `RESPONSE` phase) reveals them in every 2xx response of the endpoints it matches, whoever called. Satellite reveals nothing in a 4xx or 5xx response, so the upstream's own login protects the values. An endpoint that answers 2xx without a login and returns what it was sent, such as a search, a validation or a create that returns the record, would give the real value of any alias to anyone who has the alias.
+**Every endpoint that reveals values must refuse callers who are not logged in.** Anyone can call `/api/*`, and Satellite does not check who they are. A route filter that reveals values in the response (an `ENRICH` filter in the `RESPONSE` phase) reveals them in every response below 400 of the endpoints it matches, whoever called, including a 3xx redirect. Satellite reveals nothing in a 4xx or 5xx response, so the upstream's own login protects the values. An endpoint that answers below 400 without a login and returns what it was sent, such as a search, a validation, a create that returns the record, or a redirect to a login page that carries the request, would give the real value of any alias to anyone who has the alias.
 
 `SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams, and it works when there is no inbound route at all. It takes a scheme, host and port, without a path, and Satellite refuses to start with an invalid one. It works with public mode on or off.
 
