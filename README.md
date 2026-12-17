@@ -192,7 +192,7 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 | Limit | Value | When it is passed |
 | --- | --- | --- |
 | Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message, and the connection closes |
-| Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message |
+| Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message, as soon as the response passes the limit |
 | Time for the upstream to answer in full | 300 seconds | 504 with a plain text message |
 
 A client that sends a large body without first waiting for `Expect: 100-continue` may see the connection close before it reads the 413. A streamed response, such as server-sent events, long polling or a chunked download, reaches the client only once the upstream has finished it. `/api/*` does not support WebSockets or other protocol upgrades: it removes the `Upgrade` and `Connection` headers, so the upstream sees an ordinary request. Use the reverse proxy port for these where it is reachable.

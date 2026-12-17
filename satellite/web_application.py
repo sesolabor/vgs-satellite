@@ -63,6 +63,25 @@ MAX_BODY_SIZE = 100 * 1024 * 1024  # Bytes, for a request and for a response.
 REQUEST_TIMEOUT = 300  # Seconds for the whole exchange with the upstream.
 
 
+class _ResponseTooLarge(Exception):
+    """Stops the fetch of a response larger than MAX_BODY_SIZE."""
+
+
+def _is_not_response_too_large(record: logging.LogRecord) -> bool:
+    # Tornado's client logs an exception from a streaming callback as
+    # uncaught, then again as the private exception it raises in its place.
+    # Stopping a large response is expected, and the handler logs it itself.
+    error = record.exc_info and record.exc_info[1]
+    while error is not None:
+        if isinstance(error, _ResponseTooLarge):
+            return False
+        error = error.__context__
+    return True
+
+
+app_log.addFilter(_is_not_response_too_large)
+
+
 class IndexHandler(BaseHandler):
     def head(self):
         self.finish_empty_ok()
@@ -185,8 +204,11 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
         def keep_response_body(chunk: bytes):
             nonlocal response_size
             response_size += len(chunk)
-            if response_size <= MAX_BODY_SIZE:
-                response_body.extend(chunk)
+            if response_size > MAX_BODY_SIZE:
+                # Tornado's client then closes the connection and fails the
+                # fetch, instead of reading the rest of the response.
+                raise _ResponseTooLarge
+            response_body.extend(chunk)
 
         try:
             response = await self._http_client.fetch(
@@ -219,16 +241,16 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
                 f'The upstream did not answer within {REQUEST_TIMEOUT} seconds.',
             )
             return
-        except Exception as exc:  # The reverse proxy did not answer.
+        except Exception as exc:
+            if response_size > MAX_BODY_SIZE:  # Stopped by keep_response_body.
+                self._answer_with_error(
+                    502,
+                    f'The upstream\'s response is larger than {MAX_BODY_SIZE} bytes.',
+                )
+                return
+            # The reverse proxy did not answer.
             logger.error(f'No answer from the reverse proxy: {type(exc).__name__}')
             self.send_error(502)
-            return
-
-        if response_size > MAX_BODY_SIZE:
-            self._answer_with_error(
-                502,
-                f'The upstream\'s response is larger than {MAX_BODY_SIZE} bytes.',
-            )
             return
 
         self.set_status(response.code, response.reason)

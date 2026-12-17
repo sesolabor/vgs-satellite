@@ -556,7 +556,10 @@ class TestReverseProxyHeaders(AsyncHTTPTestCase):
 
 
 class SizedUpstream(BaseHTTPRequestHandler):
-    """Answers GET /<n> with n bytes, after X-Delay seconds, and echoes a POST."""
+    """
+    Answers GET /<n> with n bytes, after X-Delay seconds, and echoes a POST.
+    With X-Stall, it waits that many seconds before sending the last byte.
+    """
 
     def do_GET(self):
         time.sleep(float(self.headers.get('X-Delay', 0)))
@@ -569,7 +572,15 @@ class SizedUpstream(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        stall = float(self.headers.get('X-Stall', 0))
+        try:
+            self.wfile.write(body[:-1] if stall else body)
+            if stall:
+                self.wfile.flush()
+                time.sleep(stall)
+                self.wfile.write(body[-1:])
+        except ConnectionError:
+            pass  # Satellite stopped reading.
 
     def log_message(self, *args):
         pass
@@ -639,6 +650,17 @@ class TestReverseProxyLimits(SizedUpstreamTestCase):
         response = self.fetch(f'/api/{self.LIMIT + 1}')
         self.assertEqual(response.code, 502)
         self.assertIn(b'larger than 1000 bytes', response.body)
+
+    def test_response_over_the_limit_is_not_read_to_the_end(self):
+        # The upstream sends more than the limit, then stalls for longer than
+        # the timeout before the response's last byte.
+        with self.assertLogs(level='WARNING') as logs:
+            response = self.fetch(f'/api/{self.LIMIT * 3}', headers={'X-Stall': '2'})
+        self.assertEqual(response.code, 502)
+        self.assertIn(b'larger than 1000 bytes', response.body)
+        self.assertLess(response.request_time, 1)
+        # Not logged as an uncaught exception.
+        self.assertNotIn('tornado.application', {r.name for r in logs.records})
 
     def test_slow_upstream(self):
         response = self.fetch('/api/0', headers={'X-Delay': '2'})
