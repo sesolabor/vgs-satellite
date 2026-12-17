@@ -1,4 +1,3 @@
-import logging
 from abc import ABCMeta, abstractproperty
 from enum import Enum, unique
 from typing import Type
@@ -13,8 +12,6 @@ from .. import audit_logs
 from ..audit_logs.records import OperationLogRecord
 from ..ctx import get_proxy_context
 from ..routes import Phase
-
-logger = logging.getLogger()
 
 
 def evaluate(code: str, message: HttpMessage) -> HttpMessage:
@@ -65,15 +62,14 @@ class Operation(metaclass=OperationMeta):
             data=flow_phase_obj.content.decode(),
         )
 
-        error = None
+        failure = None
         output_message = None
 
         with measure_execution_time() as exc_time_ctx:
             try:
                 output_message = evaluate(self.code, input_message)
             except Exception as exc:
-                logger.exception(exc)
-                error = str(exc)
+                failure = exc
 
         audit_logs.emit(
             OperationLogRecord(
@@ -85,10 +81,18 @@ class Operation(metaclass=OperationMeta):
                 operation_name=self.operation_name,
                 execution_time_ms=exc_time_ctx.elapsed_ms,
                 execution_time_ns=exc_time_ctx.elapsed_ns,
-                status=(OperationStatus.ERROR if error else OperationStatus.OK),
-                error_message=error,
+                status=(
+                    OperationStatus.OK if failure is None else OperationStatus.ERROR
+                ),
+                error_message=None if failure is None else str(failure),
             )
         )
+
+        if failure is not None:
+            # The caller refuses the flow rather than forward a body the
+            # operation never processed, and logs the error without its
+            # message, which may quote the body's values.
+            raise failure
 
         if output_message:
             if input_message.headers != output_message.headers:

@@ -9,6 +9,7 @@ from satellite import audit_logs
 from satellite.aliases import AliasGeneratorType
 from satellite.audit_logs import records
 from satellite.ctx import ProxyContext
+from satellite.operations.operations import CustomScriptOperation
 from satellite.proxy import ProxyMode
 from satellite.routes import Operation, Phase
 from satellite.transformers import manager
@@ -514,6 +515,34 @@ def test_refusal_of_a_head_request_has_no_body(
 
     assert flow.response.status_code == 502
     assert flow.response.content == b''
+
+
+def test_request_is_refused_when_an_operation_fails(route_to, caplog, monkeypatch):
+    def evaluate(code, message):
+        raise RuntimeError(f'Cannot process {message.data}')
+
+    monkeypatch.setattr('satellite.operations.operations.evaluate', evaluate)
+    monkeypatch.setattr(
+        'satellite.operations.operations.get_proxy_context',
+        Mock(return_value=ProxyContext(mode=ProxyMode.REVERSE, port=9098)),
+    )
+    route_to(
+        RuleEntryFactory(
+            operations=[
+                {
+                    'name': CustomScriptOperation.operation_name,
+                    'parameters': {'script': 'request'},
+                }
+            ],
+        )
+    )
+    flow = _incoming_request({'redact_ssn': SSN})
+
+    VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
+    assert 'RuntimeError' in caplog.text
+    assert SSN not in caplog.text
 
 
 def test_request_is_refused_when_logging_fails(route_to, monkeypatch):
