@@ -4,7 +4,9 @@ from pathlib import Path
 from typing import Optional
 
 import marshmallow_dataclass
+from mitmproxy.net import server_spec
 from ruamel.yaml import YAML
+from ruamel.yaml.error import MarkedYAMLError
 
 
 SATELLITE_DIR = Path(
@@ -65,6 +67,11 @@ def configure(config_path: str = None, **kwargs):
             'An API username and password (SATELLITE_API_USERNAME and '
             'SATELLITE_API_PASSWORD) are required when the public port is set.'
         )
+    if config.upstream_url:
+        try:
+            server_spec.parse(config.upstream_url)
+        except ValueError as exc:
+            raise InvalidConfigError(f'Invalid upstream URL: {exc}') from exc
 
     global __config
     __config = config
@@ -86,6 +93,11 @@ def _get_params_from_config_file(config_path: str = None) -> dict:
                     raise TypeError(
                         f'Expecting mapping, but got {type(config).__name__}.'
                     )
+            except MarkedYAMLError as exc:
+                # The parser's message can quote a value, such as a password.
+                mark = exc.problem_mark or exc.context_mark
+                where = mark and f' at line {mark.line + 1}, column {mark.column + 1}'
+                raise InvalidConfigError(f'Invalid YAML{where or ""}.') from exc
             except Exception as exc:
                 raise InvalidConfigError(str(exc)) from exc
 

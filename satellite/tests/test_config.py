@@ -95,3 +95,44 @@ def test_invalid_config_args(monkeypatch, tmp_path):
     monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', config_path)
     with pytest.raises(InvalidConfigError):
         configure(web_server_port='invalid')
+
+
+@pytest.mark.parametrize(
+    'credentials',
+    [
+        {'api_password': 'password'},
+        {'api_username': 'user'},
+        {'api_username': '', 'api_password': 'password'},
+        {'api_username': 'user', 'api_password': ''},
+    ],
+)
+def test_public_port_requires_credentials(monkeypatch, tmp_path, credentials):
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', tmp_path / 'c.yml')
+    with pytest.raises(InvalidConfigError):
+        configure(public_port=8080, **credentials)
+
+    config = configure(public_port=8080, api_username='user', api_password='pass')
+    assert config.public
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['https://app.example.com/base', 'ftp://app.example.com', ' https://a.com'],
+)
+def test_invalid_upstream_url(monkeypatch, tmp_path, url):
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', tmp_path / 'c.yml')
+    with pytest.raises(InvalidConfigError):
+        configure(upstream_url=url)
+
+    config = configure(upstream_url='https://app.example.com')
+    assert config.upstream_url == 'https://app.example.com'
+
+
+def test_invalid_config_syntax_does_not_quote_values(monkeypatch, tmp_path):
+    config_path = tmp_path / 'config.yml'
+    _write_config(config_path, raw_data='web_server_port: 1\napi_password: *Xy9Q\n')
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', config_path)
+    with pytest.raises(InvalidConfigError) as exc_info:
+        configure()
+    assert 'Xy9Q' not in str(exc_info.value)
+    assert 'line 2' in str(exc_info.value)

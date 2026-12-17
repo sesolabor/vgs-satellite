@@ -183,10 +183,10 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 
 - Satellite refuses to start in public mode without an API username and password. It compares them in constant time.
 - The API and reverse proxy ports listen only on `127.0.0.1`, and the forward proxy does not start.
-- Requests are not kept in memory, so the `/flows` page and audit logs stay empty, and the access log leaves out query strings.
-- The reverse proxy passes the upstream's status, headers and cookies through.
+- Requests are not kept in memory, so the `/flows` page and audit logs stay empty. Logs leave out query strings, request contents and the alias in `/aliases/<alias>`.
+- The reverse proxy passes the upstream's status, headers and cookies through. When the reverse proxy does not answer, the public port returns 502.
 
-`SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams. It works with public mode on or off.
+`SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams. It takes a scheme, host and port, without a path, and Satellite refuses to start with an invalid one. It works with public mode on or off.
 
 #### UI
 

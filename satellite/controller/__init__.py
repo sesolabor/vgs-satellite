@@ -29,7 +29,7 @@ class BaseHandler(RequestHandler):
         if scheme.lower() != 'basic':
             return False
         try:
-            decoded = base64.b64decode(encoded, validate=True)
+            decoded = base64.b64decode(encoded.strip(), validate=True)
         except ValueError:
             return False
         username, _, password = decoded.partition(b':')

@@ -11,12 +11,18 @@ from pathlib import Path
 
 import pytest
 from tornado.httpclient import HTTPClient
+from tornado.testing import AsyncHTTPTestCase
+
+from satellite.config import SatelliteConfig
+from satellite.web_application import PublicApplication
 
 
 APP_PATH = Path(__file__).parents[2] / 'app.py'
 USERNAME = 'satellite-user'
 PASSWORD = 'correct-horse-battery'
 SSN = '123-45-6789'
+ALL_INTERFACES = {'00000000', '00000000000000000000000000000000'}
+LOOPBACK = '0100007F'
 
 ROUTES_YAML = """data:
 - attributes:
@@ -55,15 +61,20 @@ ROUTE_ENTRY = """    - classifiers: {{}}
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
-    """Echoes the request body, or answers 401 when asked to."""
+    """Echoes the request body, or answers with the status asked for."""
 
     received_bodies = []
+
+    def do_GET(self):
+        self._respond(200, b'hello')
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.received_bodies.append(body)
         if self.headers.get('X-Answer') == '401':
             self._respond(401, b'{"error": "unauthorized"}')
+        elif self.headers.get('X-Answer') == '599':
+            self._respond(599, b'{"error": "upstream timeout"}')
         else:
             self._respond(201, body)
 
@@ -72,6 +83,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Upstream', 'fake')
+        self.send_header('X-Tab', 'a\tb')
         self.send_header('Set-Cookie', 'first=1; Path=/')
         self.send_header('Set-Cookie', 'second=2; Path=/')
         self.end_headers()
@@ -104,20 +116,6 @@ def _run_satellite(tmp_path: Path, **env) -> subprocess.Popen:
         stdout=log,
         stderr=subprocess.STDOUT,
     )
-
-
-def _listening_addresses(port: int) -> set:
-    """Local addresses a TCP socket listens on for the port, from /proc."""
-    addresses = set()
-    for path in ['/proc/net/tcp', '/proc/net/tcp6']:
-        if not Path(path).exists():
-            continue
-        for line in Path(path).read_text().splitlines()[1:]:
-            local, state = line.split()[1], line.split()[3]
-            address, local_port = local.split(':')
-            if state == '0A' and int(local_port, 16) == port:
-                addresses.add(address)
-    return addresses
 
 
 @pytest.fixture(scope='module')
@@ -237,10 +235,22 @@ def test_aliases_need_the_password(satellite, auth):
 
 @pytest.mark.parametrize('auth', AUTHS.values(), ids=AUTHS.keys())
 def test_health_and_proxy_need_no_password(satellite, auth):
-    assert _fetch(satellite, '/healthz', auth=auth).code == 200
-    assert _fetch(satellite, '/healthz', auth=auth).body == b''
+    for method in ['GET', 'HEAD']:
+        response = _fetch(satellite, '/healthz', auth=auth, method=method)
+        assert response.code == 200
+        assert response.body == b''
     response = _post_json(satellite, '/api/save', {'ssn': SSN}, auth=auth)
     assert response.code == 201
+
+
+def test_basic_auth_allows_several_spaces(satellite):
+    encoded = base64.b64encode(f'{USERNAME}:{PASSWORD}'.encode()).decode()
+    response = _fetch(
+        satellite,
+        '/aliases?q=tok_unknown',
+        headers={'Authorization': f'Basic   {encoded}'},
+    )
+    assert response.code == 200
 
 
 @pytest.mark.parametrize('auth', AUTHS.values(), ids=AUTHS.keys())
@@ -292,9 +302,32 @@ def test_save_and_reveal_through_the_proxy(satellite):
     assert response.body == b'{"error": "unauthorized"}'
 
 
+def test_proxy_passes_responses_unchanged(satellite):
+    response = _fetch(satellite, '/api/get')
+    assert response.code == 200
+    assert response.body == b'hello'
+    assert response.headers['X-Tab'] == 'a b'
+    assert 'Etag' not in response.headers
+
+    # Satellite adds no ETag of its own, so it never turns a 200 into a 304.
+    response = _fetch(satellite, '/api/get', headers={'If-None-Match': '*'})
+    assert response.code == 200
+    assert response.body == b'hello'
+
+    response = _post_json(satellite, '/api/save', {}, headers={'X-Answer': '599'})
+    assert response.code == 599
+    assert response.body == b'{"error": "upstream timeout"}'
+
+
 def test_large_body_through_the_proxy(satellite):
     padding = 'x' * 5_000_000
-    response = _post_json(satellite, '/api/save', {'ssn': SSN, 'padding': padding})
+    # Clients such as curl ask the server to confirm before a large body.
+    response = _post_json(
+        satellite,
+        '/api/save',
+        {'ssn': SSN, 'padding': padding},
+        expect_100_continue=True,
+    )
     assert response.code == 201
     body = json.loads(response.body)
     assert body['padding'] == padding
@@ -311,6 +344,11 @@ def test_nothing_is_kept_or_logged(satellite):
         {'data': [{'value': SSN, 'format': 'UUID'}]},
         auth=(USERNAME, PASSWORD),
     )
+    # Requests that fail, with a value where a token or nothing belongs.
+    _post_json(satellite, '/api/reveal', {'ssn': SSN})
+    _fetch(satellite, f'/flows?ssn={SSN}')
+    _fetch(satellite, f'/aliases?ssn={SSN}', auth=(USERNAME, PASSWORD))
+    _fetch(satellite, f'/aliases/{SSN}', auth=(USERNAME, PASSWORD))
 
     response = satellite['client'].fetch(
         f'http://127.0.0.1:{satellite["ports"]["api"]}/flows'
@@ -328,29 +366,43 @@ def test_nothing_is_kept_or_logged(satellite):
         assert secret not in log
 
 
-@pytest.mark.skipif(not Path('/proc/net/tcp').exists(), reason='Linux only')
-def test_only_the_public_port_listens_on_all_interfaces(satellite):
-    all_interfaces = {'00000000', '00000000000000000000000000000000'}
-    loopback = '0100007F'
+def test_only_the_public_port_listens_on_all_interfaces(
+    satellite,
+    listening_addresses,
+):
     ports = satellite['ports']
-    assert _listening_addresses(ports['public']) & all_interfaces
+    assert listening_addresses(ports['public']) & ALL_INTERFACES
     for port in [ports['api'], ports['reverse']]:
-        addresses = _listening_addresses(port)
-        assert loopback in addresses
-        assert not addresses & all_interfaces
-    assert _listening_addresses(ports['forward']) == set()
+        addresses = listening_addresses(port)
+        assert LOOPBACK in addresses
+        assert not addresses & ALL_INTERFACES
+    assert listening_addresses(ports['forward']) == set()
 
 
-@pytest.mark.parametrize('password', [None, ''])
-def test_refuses_to_start_without_a_password(tmp_path, password):
-    env = {
-        'SATELLITE_PUBLIC_PORT': str(_free_port()),
-        'SATELLITE_API_USERNAME': USERNAME,
-    }
-    if password is not None:
-        env['SATELLITE_API_PASSWORD'] = password
+class TestReverseProxyDown(AsyncHTTPTestCase):
+    def get_app(self):
+        return PublicApplication(
+            SatelliteConfig(
+                api_password=PASSWORD,
+                api_username=USERNAME,
+                public_port=1,
+                reverse_proxy_port=_free_port(),  # Nothing listens there.
+            )
+        )
 
-    proc = _run_satellite(tmp_path, **env)
+    def test_answers_502_without_logging_the_query(self):
+        with self.assertLogs() as logs:
+            response = self.fetch(f'/api/save?ssn={SSN}')
+        self.assertEqual(response.code, 502)
+        self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+def test_refuses_to_start_without_a_password(tmp_path):
+    proc = _run_satellite(
+        tmp_path,
+        SATELLITE_PUBLIC_PORT=str(_free_port()),
+        SATELLITE_API_USERNAME=USERNAME,
+    )
 
     assert proc.wait(30) != 0
     assert 'SATELLITE_API_PASSWORD' in (tmp_path / 'satellite.log').read_text()

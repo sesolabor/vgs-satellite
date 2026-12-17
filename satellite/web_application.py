@@ -3,12 +3,14 @@ import logging
 import signal
 from functools import partial
 from pathlib import Path
+from typing import List, Tuple
 
 from tornado import autoreload
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
-from tornado.web import Application, RequestHandler, StaticFileHandler
+from tornado.log import app_log
+from tornado.web import Application, HTTPError, RequestHandler, StaticFileHandler
 
 from .config import SatelliteConfig
 from .controller import (
@@ -27,10 +29,12 @@ from .spec import build_openapi_spec
 logger = logging.getLogger()
 access_logger = logging.getLogger('tornado.access')
 
-# Headers that describe one hop's connection, not the message itself.
+# Headers that describe one hop's connection, not the message itself. Tornado's
+# server has already answered an Expect header.
 HOP_BY_HOP_HEADERS = frozenset(
     {
         'connection',
+        'expect',
         'keep-alive',
         'proxy-authenticate',
         'proxy-authorization',
@@ -69,56 +73,97 @@ class NotFoundHandler(BaseHandler):
         pass
 
 
+class QuietErrorsMixin:
+    """
+    Tornado logs a failed request with its full URI and the error's message,
+    both of which may hold sensitive values. This logs only where it failed.
+    """
+
+    def log_exception(self, typ, value, tb):
+        if isinstance(value, HTTPError):
+            return  # The access log records the status.
+        app_log.error(
+            'Uncaught exception in %s %s',
+            self.request.method,
+            _loggable_path(self.request.path),
+            exc_info=(typ, value, tb),
+        )
+
+
+class PublicAliasesHandler(QuietErrorsMixin, alias_handlers.AliasesHandler):
+    pass
+
+
+class PublicAliasHandler(QuietErrorsMixin, alias_handlers.AliasHandler):
+    pass
+
+
+class PublicNotFoundHandler(QuietErrorsMixin, NotFoundHandler):
+    pass
+
+
 class HealthHandler(RequestHandler):
     def get(self):
         self.finish()
 
+    head = get
 
-class ReverseProxyHandler(RequestHandler):
+
+class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
     """Passes a request to the reverse proxy and its response back as is."""
 
-    def initialize(self, reverse_proxy_port: int):
+    def initialize(self, reverse_proxy_port: int, http_client: AsyncHTTPClient):
         self._reverse_proxy_port = reverse_proxy_port
+        self._http_client = http_client
 
     async def _proxy(self):
         request = self.request
-        headers = HTTPHeaders()
-        for name, value in request.headers.get_all():
-            if name.lower() not in HOP_BY_HOP_HEADERS:
-                headers.add(name, value)
-
-        response = await AsyncHTTPClient().fetch(
-            HTTPRequest(
-                f'http://127.0.0.1:{self._reverse_proxy_port}{request.uri}',
-                method=request.method,
-                headers=headers,
-                body=(
-                    request.body
-                    if request.body or request.method in ('PATCH', 'POST', 'PUT')
-                    else None
+        try:
+            response = await self._http_client.fetch(
+                HTTPRequest(
+                    f'http://127.0.0.1:{self._reverse_proxy_port}{request.uri}',
+                    method=request.method,
+                    headers=HTTPHeaders(_end_to_end_headers(request.headers)),
+                    body=(
+                        request.body
+                        if request.body or request.method in ('PATCH', 'POST', 'PUT')
+                        else None
+                    ),
+                    allow_nonstandard_methods=True,
+                    decompress_response=False,
+                    follow_redirects=False,
+                    request_timeout=300,
                 ),
-                allow_nonstandard_methods=True,
-                decompress_response=False,
-                follow_redirects=False,
-                request_timeout=300,
-            ),
-            raise_error=False,
-        )
-        if response.code == 599:  # The reverse proxy did not answer.
+                raise_error=False,
+            )
+        except Exception as exc:  # The reverse proxy did not answer.
+            logger.error(f'No answer from the reverse proxy: {type(exc).__name__}')
             self.send_error(502)
             return
 
         self.set_status(response.code, response.reason)
         for name in ['Content-Type', 'Date', 'Server']:
             self.clear_header(name)
-        for name, value in response.headers.get_all():
-            if name.lower() not in HOP_BY_HOP_HEADERS:
-                self.add_header(name, value)
+        for name, value in _end_to_end_headers(response.headers):
+            # Tornado refuses control characters in a header value; a tab is
+            # whitespace there, the same as a space.
+            self.add_header(name, value.replace('\t', ' '))
         if response.body:
             self.write(response.body)
         self.finish()
 
+    def compute_etag(self):
+        return None  # Only the upstream's own ETag is passed through.
+
     delete = get = head = options = patch = post = put = _proxy
+
+
+def _end_to_end_headers(headers: HTTPHeaders) -> List[Tuple[str, str]]:
+    return [
+        (name, value)
+        for name, value in headers.get_all()
+        if name.lower() not in HOP_BY_HOP_HEADERS
+    ]
 
 
 class PublicApplication(Application):
@@ -129,29 +174,25 @@ class PublicApplication(Application):
 
     def __init__(self, config: SatelliteConfig):
         credentials = {'credentials': (config.api_username, config.api_password)}
+        reverse_proxy = {
+            'reverse_proxy_port': config.reverse_proxy_port,
+            # Tornado's shared client runs only 10 requests at once and fails
+            # the rest after 20 seconds in its queue.
+            'http_client': AsyncHTTPClient(force_instance=True, max_clients=1000),
+        }
         super().__init__(
             handlers=[
-                (r'/aliases', alias_handlers.AliasesHandler, credentials),
-                (
-                    r'/aliases/(?P<public_alias>.+)',
-                    alias_handlers.AliasHandler,
-                    credentials,
-                ),
-                (
-                    r'/api/.*',
-                    ReverseProxyHandler,
-                    {'reverse_proxy_port': config.reverse_proxy_port},
-                ),
+                (r'/aliases', PublicAliasesHandler, credentials),
+                (r'/aliases/(?P<public_alias>.+)', PublicAliasHandler, credentials),
+                (r'/api/.*', ReverseProxyHandler, reverse_proxy),
                 (r'/healthz', HealthHandler),
             ],
-            default_handler_class=NotFoundHandler,
+            default_handler_class=PublicNotFoundHandler,
             log_function=_log_public_request,
         )
 
 
 def _log_public_request(handler: RequestHandler):
-    # Unlike Tornado's own log, leaves out the query string, which may hold
-    # sensitive values.
     status = handler.get_status()
     if status < 400:
         log_method = access_logger.info
@@ -164,9 +205,15 @@ def _log_public_request(handler: RequestHandler):
         '%d %s %s %.2fms',
         status,
         request.method,
-        request.path,
+        _loggable_path(request.path),
         1000.0 * request.request_time(),
     )
+
+
+def _loggable_path(path: str) -> str:
+    # Unlike Tornado's own log, leaves out the query string, which may hold
+    # sensitive values, and the alias in /aliases/<alias>.
+    return '/aliases/<alias>' if path.startswith('/aliases/') else path
 
 
 class WebApplication(Application):
