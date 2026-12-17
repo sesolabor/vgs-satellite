@@ -2,6 +2,8 @@ import logging
 import re
 from typing import List
 
+from sqlalchemy import func
+
 from .expressions import CompositeExpression, ExpressionError
 from ..db import get_session, rollback_on_error, update_model
 from ..db.models.route import Route, RuleEntry
@@ -24,7 +26,8 @@ def get_all() -> List[Route]:
     session = get_session()
     # Hack to handle transaction isolation. Proper fix is needed (SAT-148).
     session.commit()
-    return session.query(Route).order_by(Route.created_at).all()
+    # Two instances creating routes at once can give them the same position.
+    return session.query(Route).order_by(Route.position, Route.id).all()
 
 
 def get_all_by_type(is_outbound: bool) -> List[Route]:
@@ -52,6 +55,8 @@ def create(route_data: dict, store: bool = True) -> Route:
 
     if store:
         session = get_session()
+        last_position = session.query(func.max(Route.position)).scalar()
+        route.position = 0 if last_position is None else last_position + 1
         session.add(route)
         session.commit()
 
@@ -93,6 +98,8 @@ def update(route_id: str, route_data: dict) -> Route:
                 session.delete(filter)
 
         route.rule_entries_list = target_filters
+        # Replacing the list does not renumber the filters it already held.
+        route.rule_entries_list.reorder()
 
     check_route(route)
 
@@ -114,6 +121,8 @@ def delete(route_id: str):
 @rollback_on_error
 def replace(routes_data: List[dict]) -> List[Route]:
     routes = [create(route_data, False) for route_data in routes_data]
+    for position, route in enumerate(routes):
+        route.position = position
 
     session = get_session()
     with session.begin_nested():

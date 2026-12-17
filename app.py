@@ -71,7 +71,6 @@ DEFAULT_CONFIG = SatelliteConfig()
 @click.option(
     '--db-path',
     type=click.Path(dir_okay=False),
-    envvar='SATELLITE_DB_PATH',
     help=(
         '[env:SATELLITE_DB_PATH] (default:$HOME/.vgs-satellite/db.sqlite) '
         'Path to the DB file.'
@@ -79,11 +78,11 @@ DEFAULT_CONFIG = SatelliteConfig()
 )
 @click.option(
     '--db-url',
-    envvar='SATELLITE_DB_URL',
     help=(
         '[env:SATELLITE_DB_URL] (default:None) DB URL, e.g. '
         'postgresql://user:password@host:5432/dbname. When provided it is used '
-        'instead of --db-path.'
+        'instead of a DB path from a lower-priority source. Setting both in one '
+        'source is an error.'
     ),
 )
 @click.option(

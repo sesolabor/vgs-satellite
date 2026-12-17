@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import List
 
 from sqlalchemy import Column, DateTime, Enum, ForeignKey, Integer, JSON, String
+from sqlalchemy.ext.orderinglist import ordering_list
 from sqlalchemy.orm import relationship
 
 from satellite.aliases import AliasGeneratorType, AliasStoreType
@@ -16,6 +17,8 @@ class Route(Base):
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     created_at = Column(DateTime, default=lambda: datetime.utcnow())
+    # Routes are matched in this order. The routes manager sets it.
+    position = Column(Integer)
     protocol = Column(String)
     source_endpoint = Column(String)
     destination_override_endpoint = Column(String)
@@ -27,8 +30,9 @@ class Route(Base):
         back_populates='rule_chain',
         cascade='all, delete, delete-orphan',
         passive_deletes=True,
-        # Without an explicit order Postgres may return updated rows last.
-        order_by='RuleEntry.created_at',
+        # Filters keep the order of the list they were saved from.
+        order_by='RuleEntry.position',
+        collection_class=ordering_list('position'),
     )
 
     @property
@@ -44,6 +48,8 @@ class RuleEntry(Base):
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     created_at = Column(DateTime, default=lambda: datetime.utcnow())
+    # Set from the filter's index in Route.rule_entries_list.
+    position = Column(Integer)
     route_id = Column(String, ForeignKey('rule_chains.id', ondelete='CASCADE'))
     rule_chain = relationship('Route', back_populates='rule_entries_list')
     phase = Column(Enum(Phase, create_constraint=False, native_enum=False))

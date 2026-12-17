@@ -1,4 +1,3 @@
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -12,17 +11,8 @@ alembic_cfg = context.config
 
 engine = db.get_engine()
 if engine is None:
-    # Like the app, take the DB from the environment over the config file.
-    sat_config = sat_configure(
-        **{
-            name: os.environ[env_var]
-            for name, env_var in [
-                ('db_path', 'SATELLITE_DB_PATH'),
-                ('db_url', 'SATELLITE_DB_URL'),
-            ]
-            if os.environ.get(env_var)
-        }
-    )
+    # Picks the DB the way the app does, from the environment and config file.
+    sat_config = sat_configure()
     db.configure(sat_config.db_path, sat_config.db_url)
     fileConfig(alembic_cfg.config_file_name)
 
