@@ -44,6 +44,10 @@ def transform(flow: HTTPFlow, phase: Phase, rule_entry: RuleEntry) -> bool:
     transformer = _transformers[rule_entry.transformer](config)
 
     phase_obj = getattr(flow, phase.value.lower())
+    if phase_obj.content == b'':
+        # Nothing to redact or reveal. Anything else, even whitespace, goes
+        # through the transformer and fails if it can't be parsed.
+        return False
     content = phase_obj.content.decode()
 
     operation = _redact if rule_entry.operation == Operation.REDACT else _reveal

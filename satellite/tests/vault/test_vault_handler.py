@@ -366,6 +366,60 @@ def test_response_with_an_unknown_alias_passes_through(route_to):
     assert json.loads(flow.response.content) == upstream_body
 
 
+def test_request_with_an_empty_body_is_forwarded(route_to):
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    flow = _incoming_request({})
+    flow.request.content = b''
+
+    VaultFlows().request(flow)
+
+    assert flow.response is None
+    assert flow.request.content == b''
+
+
+def test_response_with_an_empty_body_passes_through(route_to):
+    route_to(
+        RuleEntryFactory(
+            phase=Phase.RESPONSE,
+            operation=Operation.ENRICH,
+            transformer_config=['$.ssn'],
+        )
+    )
+    flow = _upstream_response({})
+    upstream = flow.response
+    upstream.status_code = 204
+    upstream.content = b''
+
+    VaultFlows().response(flow)
+
+    assert flow.response is upstream
+    assert flow.response.status_code == 204
+    assert flow.response.content == b''
+
+
+@pytest.mark.parametrize(
+    'phase, make_flow, refused',
+    [
+        (Phase.REQUEST, _incoming_request, REFUSED_REQUEST),
+        (Phase.RESPONSE, _upstream_response, REFUSED_RESPONSE),
+    ],
+)
+def test_whitespace_only_body_is_refused(route_to, phase, make_flow, refused):
+    route_to(
+        RuleEntryFactory(
+            phase=phase,
+            operation=Operation.REDACT if phase == Phase.REQUEST else Operation.ENRICH,
+            transformer_config=['$.ssn'],
+        )
+    )
+    flow = make_flow({})
+    getattr(flow, phase.value.lower()).content = b' \n'
+
+    getattr(VaultFlows(), phase.value.lower())(flow)
+
+    _assert_refused(flow, refused)
+
+
 def _database_down():
     return OperationalError('SELECT', {}, Exception('connection lost'))
 
