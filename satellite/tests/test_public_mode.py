@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 from tornado.httpclient import HTTPClient
 from tornado.testing import AsyncHTTPTestCase
+from tornado.web import Application, RequestHandler
 
 from satellite.config import SatelliteConfig
-from satellite.web_application import PublicApplication
+from satellite.web_application import PublicApplication, QuietErrorsMixin
 
 
 APP_PATH = Path(__file__).parents[2] / 'app.py'
@@ -420,6 +421,65 @@ class TestReverseProxyDown(AsyncHTTPTestCase):
             response = self.fetch(f'/api/save?ssn={SSN}')
         self.assertEqual(response.code, 502)
         self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+class ControlCharacterUpstream(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.send_header('X-Value', f'{SSN}\x01\x1fend')
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class TestReverseProxyHeaders(AsyncHTTPTestCase):
+    def setUp(self):
+        self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), ControlCharacterUpstream)
+        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        self.upstream.shutdown()
+        self.upstream.server_close()
+
+    def get_app(self):
+        return PublicApplication(
+            SatelliteConfig(
+                api_password=PASSWORD,
+                api_username=USERNAME,
+                public_port=1,
+                reverse_proxy_port=self.upstream.server_port,
+            )
+        )
+
+    def test_passes_control_characters_as_spaces(self):
+        with self.assertLogs() as logs:
+            response = self.fetch('/api/get')
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.headers['X-Value'], f'{SSN}  end')
+        self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+class CrashingHandler(QuietErrorsMixin, RequestHandler):
+    def get(self):
+        raise ValueError(f'Bad value: {SSN}')
+
+
+class TestQuietErrors(AsyncHTTPTestCase):
+    def get_app(self):
+        return Application([(r'/crash', CrashingHandler)])
+
+    def test_logs_a_crash_without_its_message(self):
+        with self.assertLogs() as logs:
+            response = self.fetch('/crash')
+        self.assertEqual(response.code, 500)
+        log = '\n'.join(logs.output)
+        self.assertIn('Uncaught exception in GET /crash: ValueError', log)
+        self.assertIn("raise ValueError(f'Bad value: {SSN}')", log)  # The stack.
+        self.assertNotIn(SSN, log)
 
 
 def test_refuses_to_start_without_a_password(tmp_path):

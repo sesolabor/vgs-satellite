@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import re
 import signal
+import traceback
 from functools import partial
 from pathlib import Path
 from typing import List, Tuple
@@ -45,6 +47,9 @@ HOP_BY_HOP_HEADERS = frozenset(
     }
 )
 
+# The characters Tornado refuses in a header value.
+CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f]')
+
 
 class IndexHandler(BaseHandler):
     def head(self):
@@ -76,17 +81,19 @@ class NotFoundHandler(BaseHandler):
 class QuietErrorsMixin:
     """
     Tornado logs a failed request with its full URI and the error's message,
-    both of which may hold sensitive values. This logs only where it failed.
+    both of which may hold sensitive values. This logs only where it failed:
+    the path, the error's type and the stack, never the error's message.
     """
 
     def log_exception(self, typ, value, tb):
         if isinstance(value, HTTPError):
             return  # The access log records the status.
         app_log.error(
-            'Uncaught exception in %s %s',
+            'Uncaught exception in %s %s: %s\nTraceback (most recent call last):\n%s',
             self.request.method,
             _loggable_path(self.request.path),
-            exc_info=(typ, value, tb),
+            typ.__name__,
+            ''.join(traceback.format_tb(tb)).rstrip(),
         )
 
 
@@ -155,9 +162,9 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
         for name in ['Content-Type', 'Date', 'Server']:
             self.clear_header(name)
         for name, value in _end_to_end_headers(response.headers):
-            # Tornado refuses control characters in a header value; a tab is
-            # whitespace there, the same as a space.
-            self.add_header(name, value.replace('\t', ' '))
+            # Tornado refuses control characters in a header value, so they
+            # are passed as spaces, the same as a tab is whitespace there.
+            self.add_header(name, CONTROL_CHARACTERS.sub(' ', value))
         if response.body:
             self.write(response.body)
         self.finish()
