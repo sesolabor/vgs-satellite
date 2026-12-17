@@ -105,6 +105,12 @@ Options:
   --db-path FILE                  [env:SATELLITE_DB_PATH] (default:$HOME/.vgs-
                                   satellite/db.sqlite) Path to the DB file.
 
+  --db-url TEXT                   [env:SATELLITE_DB_URL] (default:None) DB
+                                  URL, e.g.
+                                  postgresql://user:password@host:5432/dbname.
+                                  When provided it is used instead of --db-
+                                  path.
+
   --log-path FILE                 [env:SATELLITE_LOG_PATH] (default:None) Path
                                   to a log file.
 
@@ -125,6 +131,15 @@ Options:
 Command line arguments take precedence over environment variables. Environment variables take precedence over the config file.
 
 Upon the first launch VGS Satellite directory is created. By default the directory is `$HOME/.vgs-satellite` which can be changed via environment variable `SATELLITE_DIR`. By default VGS Satellite directory is used to store the DB file (where your routes are persisted) and is a default location where the app will search for the config file. Both of these paths (DB and config) can be changed via corresponding config parameters.
+
+#### Storing data in Postgres
+
+By default VGS Satellite keeps routes and aliases in a SQLite file. If that file does not survive a restart (e.g. in a container without a persistent volume), point Satellite to a PostgreSQL database instead:
+```bash
+vgs-satellite> SATELLITE_DB_URL=postgresql://user:password@host:5432/dbname python app.py
+```
+
+The same setting is available as the `--db-url` option and the `db_url` config file parameter. When it is set, `db_path` is ignored. URLs starting with `postgres://` are accepted as well. The database must exist; Satellite creates its tables on the first start and applies migrations on later starts. The URL contains a password, so prefer the environment variable over the command line option, and keep it out of shared config files.
 
 #### UI
 
@@ -234,7 +249,7 @@ The above command
 2. Runs Cypress tests.
 
 ### DB management
-Routes configuration is stored in a SQLite DB. For DB migrations management we use [Alembic](https://alembic.sqlalchemy.org). Migrations are applied to the DB automatically when the core app is started.
+Routes configuration is stored in a SQLite DB, or in PostgreSQL when `db_url` is set. For DB migrations management we use [Alembic](https://alembic.sqlalchemy.org). Migrations are applied to the DB automatically when the core app is started.
 
 To generate a new migration run:
 ```bash
@@ -242,6 +257,7 @@ vgs-satellite> PYTHONPATH=. alembic revision --autogenerate -m "Describe your ch
 ```
 
 There is a good chance that migration generated for your model changes will not work as is due to SQLite limited nature. Usually Alembic [batch operations](https://alembic.sqlalchemy.org/en/latest/batch.html) help in such situations.
+Migrations must run on both SQLite and PostgreSQL.
 
 ### Docker
 The docker image can be built locally by running:

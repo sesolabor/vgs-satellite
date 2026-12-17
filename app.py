@@ -78,6 +78,15 @@ DEFAULT_CONFIG = SatelliteConfig()
     ),
 )
 @click.option(
+    '--db-url',
+    envvar='SATELLITE_DB_URL',
+    help=(
+        '[env:SATELLITE_DB_URL] (default:None) DB URL, e.g. '
+        'postgresql://user:password@host:5432/dbname. When provided it is used '
+        'instead of --db-path.'
+    ),
+)
+@click.option(
     '--log-path',
     type=click.Path(dir_okay=False),
     envvar='SATELLITE_LOG_PATH',
@@ -130,10 +139,10 @@ def main(**kwargs):
     satellite_logging.configure(log_path=config.log_path, silent=config.silent)
     logger = logging.getLogger()
 
-    db.configure(config.db_path)
     try:
+        db.configure(config.db_path, config.db_url)
         db.init()
-    except db.DBVersionMismatch as exc:
+    except (db.InvalidDBURL, db.DBVersionMismatch) as exc:
         raise click.ClickException(exc) from exc
 
     if config.routes_path:

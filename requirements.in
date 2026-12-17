@@ -1,5 +1,6 @@
 mitmproxy
 SQLAlchemy
+psycopg2-binary
 base58
 jsonpath-ng
 marshmallow
