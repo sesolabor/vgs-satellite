@@ -79,6 +79,13 @@ def test_json_two_expressions():
     assert calls == ['111', '4111', '4222']
 
 
+def test_json_overlapping_union_transforms_each_value_once():
+    result, calls = run({'a': ['p', 'q']}, ['($.a[*]) | ($.a[0])'])
+
+    assert result == {'a': ['tok_p', 'tok_q']}
+    assert calls == ['p', 'q']
+
+
 def test_json_redact_then_reveal_array():
     vault = {}
 
