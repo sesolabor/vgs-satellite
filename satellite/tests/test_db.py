@@ -114,7 +114,3 @@ def test_db_at_first_revision_is_upgraded(tmp_path):
     assert {'expires_at', 'public_alias'} <= columns
     columns = {column['name'] for column in inspect(engine).get_columns('rule_entries')}
     assert {'operations', 'transformer_config_map'} <= columns
-
-
-def test_throwaway_failure():
-    assert 1 == 2
