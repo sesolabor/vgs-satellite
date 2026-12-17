@@ -55,7 +55,8 @@ def _extract_content_type(flow: HTTPFlow) -> Optional[str]:
 
 
 def _extract_response_status(flow: HTTPFlow) -> Optional[int]:
-    return flow.response.status_code if hasattr(flow, 'response') else None
+    # A request has no response yet.
+    return flow.response.status_code if flow.response is not None else None
 
 
 FIELD_EXTRACTORS = MappingProxyType(
