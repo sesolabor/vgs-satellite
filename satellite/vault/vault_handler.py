@@ -27,6 +27,8 @@ class VaultFlows:
         conn.wfile.start_log()
 
     def request(self, flow: HTTPFlow):
+        # A replayed flow keeps its metadata from the last run.
+        flow.metadata.pop(_REFUSED, None)
         try:
             audit_logs.emit(
                 audit_logs.records.VaultRequestAuditLogRecord(
@@ -42,9 +44,11 @@ class VaultFlows:
         except (Exception, RedactFailed, RevealFailed) as exc:
             # Forwarding the request would pass on the values it was meant to
             # tokenize. A response set here makes mitmproxy skip the upstream.
-            _log_failure(flow, Phase.REQUEST, exc)
+            # Set it before logging, in case logging fails too.
             flow.response = _error_response('Satellite could not tokenize this request')
+            flow.response_raw = flow.response.copy()
             flow.metadata[_REFUSED] = True
+            _log_failure(flow, Phase.REQUEST, exc)
 
         finally:
             db.end_transaction()
@@ -86,8 +90,8 @@ class VaultFlows:
 
         except (Exception, RedactFailed, RevealFailed) as exc:
             # The body may be half processed, so none of it goes back.
-            _log_failure(flow, Phase.RESPONSE, exc)
             flow.response = _error_response('Satellite could not reveal this response')
+            _log_failure(flow, Phase.RESPONSE, exc)
 
         finally:
             db.end_transaction()
@@ -141,12 +145,21 @@ def _error_response(message: str) -> HTTPResponse:
 
 def _log_failure(flow: HTTPFlow, phase: Phase, exc: BaseException):
     # An error's message may quote the values being processed, so log only
-    # the error's type and where it failed.
+    # the type and stack of the error and of each error it was raised from.
+    errors = []
+    error = traceback.TracebackException.from_exception(exc)
+    while error:
+        stack = ''.join(error.stack.format()).rstrip()
+        errors.append(
+            f'{error.exc_type.__name__}\n'
+            f'Traceback (most recent call last):\n{stack}'
+        )
+        error = error.__cause__ or (
+            None if error.__suppress_context__ else error.__context__
+        )
     logger.error(
-        'Satellite could not process the %s of flow %s: %s\n'
-        'Traceback (most recent call last):\n%s',
+        'Satellite could not process the %s of flow %s: %s',
         phase.value.lower(),
         flow.id,
-        type(exc).__name__,
-        ''.join(traceback.format_tb(exc.__traceback__)).rstrip(),
+        '\nRaised while handling: '.join(errors),
     )

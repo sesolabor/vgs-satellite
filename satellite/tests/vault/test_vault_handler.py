@@ -3,7 +3,9 @@ from unittest.mock import Mock, call
 
 import pytest
 from freezegun import freeze_time
+from sqlalchemy.exc import OperationalError
 
+from satellite import audit_logs
 from satellite.audit_logs import records
 from satellite.ctx import ProxyContext
 from satellite.proxy import ProxyMode
@@ -276,17 +278,28 @@ def test_request_with_a_value_is_forwarded_with_a_token(route_to):
     assert body['name'] == 'Ann'
 
 
-def test_request_that_fails_to_tokenize_is_refused(route_to, caplog):
+def test_request_that_fails_to_tokenize_is_refused(route_to, caplog, monkeypatch):
     route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
     flow = _incoming_request({'redact_ssn': [SSN]})
 
     VaultFlows().request(flow)
 
+    _assert_refused(flow, REFUSED_REQUEST)
+    assert flow.response_raw.content == flow.response.content
+
     # mitmproxy sends a response set in the request hook to the client
     # instead of sending the request upstream, then calls the response hook.
-    _assert_refused(flow, REFUSED_REQUEST)
+    # That hook leaves the refusal alone, even if it would fail itself.
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(side_effect=_database_down()),
+    )
     VaultFlows().response(flow)
     _assert_refused(flow, REFUSED_REQUEST)
+    assert not any(
+        isinstance(args[0], records.UpstreamResponseLogRecord)
+        for args, _ in audit_logs.emit.call_args_list
+    )
 
     assert 'Satellite could not process the request of flow' in caplog.text
     assert 'Traceback' in caplog.text
@@ -351,3 +364,100 @@ def test_response_with_an_unknown_alias_passes_through(route_to):
 
     assert flow.response.status_code == 200
     assert json.loads(flow.response.content) == upstream_body
+
+
+def _database_down():
+    return OperationalError('SELECT', {}, Exception('connection lost'))
+
+
+@pytest.mark.parametrize(
+    'phase, make_flow, refused',
+    [
+        (Phase.REQUEST, _incoming_request, REFUSED_REQUEST),
+        (Phase.RESPONSE, _upstream_response, REFUSED_RESPONSE),
+    ],
+)
+def test_flow_is_refused_when_the_route_lookup_fails(
+    route_to,
+    monkeypatch,
+    phase,
+    make_flow,
+    refused,
+):
+    route_to()
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(side_effect=_database_down()),
+    )
+    flow = make_flow({'redact_ssn': SSN})
+
+    getattr(VaultFlows(), phase.value.lower())(flow)
+
+    _assert_refused(flow, refused)
+
+
+def test_request_is_refused_when_saving_the_alias_fails(
+    route_to,
+    caplog,
+    monkeypatch,
+):
+    def save(self, alias):
+        try:
+            raise ValueError(f'Cannot store {alias.value}')
+        except ValueError:
+            # As when the rollback after the failed save also fails.
+            raise _database_down()
+
+    monkeypatch.setattr('satellite.aliases.store.AliasStore.save', save)
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    flow = _incoming_request({'redact_ssn': f'{OTHER_SSN}\x00'})
+
+    VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
+    assert 'OperationalError' in caplog.text
+    assert 'Raised while handling: ValueError' in caplog.text
+    assert OTHER_SSN not in caplog.text
+    assert 'connection lost' not in caplog.text  # No messages at all.
+
+
+def test_request_is_refused_when_logging_fails(route_to, monkeypatch):
+    route_to()
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(side_effect=_database_down()),
+    )
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.logger.error',
+        Mock(side_effect=ValueError('Queue is closed')),
+    )
+    flow = _incoming_request({'redact_ssn': SSN})
+
+    with pytest.raises(ValueError):
+        VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
+
+
+def test_replay_of_a_refused_flow_is_processed_as_new(route_to, monkeypatch):
+    route_to()
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.match_route',
+        Mock(side_effect=_database_down()),
+    )
+    flow = _incoming_request({'redact_ssn': SSN})
+    VaultFlows().request(flow)
+    _assert_refused(flow, REFUSED_REQUEST)
+
+    # mitmproxy's replay clears the response but keeps the metadata.
+    flow.response = None
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    VaultFlows().request(flow)
+    assert flow.response is None
+    assert json.loads(flow.request.content)['redact_ssn'].startswith('tok_')
+
+    upstream = _upstream_response({'ok': True}).response
+    flow.response = upstream
+    VaultFlows().response(flow)
+    assert flow.response is upstream
+    assert flow.response_raw.content == upstream.content
