@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock, call
 
 import pytest
@@ -7,6 +8,7 @@ from satellite.audit_logs import records
 from satellite.ctx import ProxyContext
 from satellite.proxy import ProxyMode
 from satellite.routes import Operation, Phase
+from satellite.transformers import manager
 from satellite.vault.vault_handler import VaultFlows
 from ..factories import RouteFactory, RuleEntryFactory, load_flow
 
@@ -214,3 +216,138 @@ def test_public_mode_reveals_nothing_in_error_responses(
     VaultFlows(public=public).response(flow)
 
     assert getattr(flow, 'transformed', False) == applied
+
+
+SSN = '123-45-6789'
+OTHER_SSN = '987-65-4321'
+REFUSED_REQUEST = {'errors': [{'message': 'Satellite could not tokenize this request'}]}
+REFUSED_RESPONSE = {'errors': [{'message': 'Satellite could not reveal this response'}]}
+
+
+@pytest.fixture
+def route_to(monkeypatch):
+    """Matches every flow to one route with the given entries."""
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.ctx.get_proxy_context',
+        Mock(return_value=ProxyContext(mode=ProxyMode.REVERSE, port=9098)),
+    )
+    monkeypatch.setattr('satellite.vault.vault_handler.audit_logs.emit', Mock())
+
+    def route_to(*entries):
+        route = RouteFactory()
+        for entry in entries:
+            entry.rule_chain = route
+        monkeypatch.setattr(
+            'satellite.vault.vault_handler.match_route',
+            Mock(return_value=(route, list(entries))),
+        )
+
+    return route_to
+
+
+def _incoming_request(body):
+    flow = load_flow('http_raw')
+    flow.request.text = json.dumps(body)
+    flow.response = None  # Not sent upstream yet.
+    return flow
+
+
+def _upstream_response(body):
+    flow = load_flow('http_raw')
+    flow.response.text = json.dumps(body)
+    return flow
+
+
+def _assert_refused(flow, body):
+    assert flow.response.status_code == 502
+    assert flow.response.headers['Content-Type'] == 'application/json'
+    assert json.loads(flow.response.content) == body
+
+
+def test_request_with_a_value_is_forwarded_with_a_token(route_to):
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    flow = _incoming_request({'redact_ssn': SSN, 'name': 'Ann'})
+
+    VaultFlows().request(flow)
+
+    assert flow.response is None
+    body = json.loads(flow.request.content)
+    assert body['redact_ssn'].startswith('tok_')
+    assert body['name'] == 'Ann'
+
+
+def test_request_that_fails_to_tokenize_is_refused(route_to, caplog):
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    flow = _incoming_request({'redact_ssn': [SSN]})
+
+    VaultFlows().request(flow)
+
+    # mitmproxy sends a response set in the request hook to the client
+    # instead of sending the request upstream, then calls the response hook.
+    _assert_refused(flow, REFUSED_REQUEST)
+    VaultFlows().response(flow)
+    _assert_refused(flow, REFUSED_REQUEST)
+
+    assert 'Satellite could not process the request of flow' in caplog.text
+    assert 'Traceback' in caplog.text
+    assert SSN not in caplog.text
+
+
+def test_request_is_refused_when_a_later_value_fails(route_to, caplog, monkeypatch):
+    real_redact = manager.redact
+
+    def redact(value, *args, **kwargs):
+        if value == OTHER_SSN:
+            raise RuntimeError(f'Cannot store {value}')
+        return real_redact(value, *args, **kwargs)
+
+    monkeypatch.setattr('satellite.transformers.manager.redact', redact)
+    route_to(
+        RuleEntryFactory(transformer_config=['$.first']),
+        RuleEntryFactory(transformer_config=['$.ssn', '$.second']),
+    )
+    flow = _incoming_request({'first': 'abc', 'ssn': SSN, 'second': OTHER_SSN})
+
+    VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
+    assert 'RuntimeError' in caplog.text
+    assert OTHER_SSN not in caplog.text
+
+
+def test_response_that_fails_to_reveal_is_replaced(route_to, caplog, monkeypatch):
+    def reveal(alias, *args, **kwargs):
+        raise RuntimeError(f'Cannot read {alias}')
+
+    monkeypatch.setattr('satellite.transformers.manager.reveal', reveal)
+    route_to(
+        RuleEntryFactory(
+            phase=Phase.RESPONSE,
+            operation=Operation.ENRICH,
+            transformer_config=['$.ssn'],
+        )
+    )
+    flow = _upstream_response({'ssn': 'tok_sandbox_abc', 'name': 'Ann'})
+
+    VaultFlows().response(flow)
+
+    _assert_refused(flow, REFUSED_RESPONSE)
+    assert 'Satellite could not process the response of flow' in caplog.text
+    assert 'tok_sandbox_abc' not in caplog.text
+
+
+def test_response_with_an_unknown_alias_passes_through(route_to):
+    route_to(
+        RuleEntryFactory(
+            phase=Phase.RESPONSE,
+            operation=Operation.ENRICH,
+            transformer_config=['$.ssn'],
+        )
+    )
+    upstream_body = {'ssn': 'tok_sandbox_unknown', 'name': 'Ann'}
+    flow = _upstream_response(upstream_body)
+
+    VaultFlows().response(flow)
+
+    assert flow.response.status_code == 200
+    assert json.loads(flow.response.content) == upstream_body

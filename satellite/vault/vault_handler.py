@@ -1,7 +1,9 @@
+import json
 import logging
+import traceback
 
 from mitmproxy.connections import ServerConnection
-from mitmproxy.http import HTTPFlow
+from mitmproxy.http import HTTPFlow, HTTPResponse
 
 from satellite import audit_logs, ctx, db
 from satellite.aliases import RedactFailed, RevealFailed
@@ -11,6 +13,9 @@ from satellite.routes.matcher import match_route
 from satellite.transformers.manager import transform
 
 logger = logging.getLogger()
+
+# Marks a flow that Satellite answered itself instead of forwarding.
+_REFUSED = 'satellite_refused'
 
 
 class VaultFlows:
@@ -34,16 +39,20 @@ class VaultFlows:
             flow.request_raw = flow.request.copy()
             self._process(flow, Phase.REQUEST)
 
-        except (RedactFailed, RevealFailed) as exc:
-            logger.error(exc)
-
-        except Exception as exc:
-            logger.exception(exc)
+        except (Exception, RedactFailed, RevealFailed) as exc:
+            # Forwarding the request would pass on the values it was meant to
+            # tokenize. A response set here makes mitmproxy skip the upstream.
+            _log_failure(flow, Phase.REQUEST, exc)
+            flow.response = _error_response('Satellite could not tokenize this request')
+            flow.metadata[_REFUSED] = True
 
         finally:
             db.end_transaction()
 
     def response(self, flow: HTTPFlow):
+        if flow.metadata.get(_REFUSED):
+            return  # Nothing came from the upstream.
+
         try:
             proxy_context = ctx.get_proxy_context()
 
@@ -75,11 +84,10 @@ class VaultFlows:
             flow.response_raw = flow.response.copy()
             self._process(flow, Phase.RESPONSE)
 
-        except (RedactFailed, RevealFailed) as exc:
-            logger.error(exc)
-
-        except Exception as exc:
-            logger.exception(exc)
+        except (Exception, RedactFailed, RevealFailed) as exc:
+            # The body may be half processed, so none of it goes back.
+            _log_failure(flow, Phase.RESPONSE, exc)
+            flow.response = _error_response('Satellite could not reveal this response')
 
         finally:
             db.end_transaction()
@@ -121,3 +129,24 @@ class VaultFlows:
 
         phase_obj = getattr(flow, phase.value.lower())
         phase_obj.match_details = match_details
+
+
+def _error_response(message: str) -> HTTPResponse:
+    return HTTPResponse.make(
+        502,
+        json.dumps({'errors': [{'message': message}]}),
+        {'Content-Type': 'application/json'},
+    )
+
+
+def _log_failure(flow: HTTPFlow, phase: Phase, exc: BaseException):
+    # An error's message may quote the values being processed, so log only
+    # the error's type and where it failed.
+    logger.error(
+        'Satellite could not process the %s of flow %s: %s\n'
+        'Traceback (most recent call last):\n%s',
+        phase.value.lower(),
+        flow.id,
+        type(exc).__name__,
+        ''.join(traceback.format_tb(exc.__traceback__)).rstrip(),
+    )
