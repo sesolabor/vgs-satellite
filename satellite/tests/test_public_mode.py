@@ -68,6 +68,9 @@ class FakeUpstream(BaseHTTPRequestHandler):
     def do_GET(self):
         self._respond(200, b'hello')
 
+    def do_PROPFIND(self):
+        self._respond(207, b'propfind')
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.received_bodies.append(body)
@@ -313,6 +316,15 @@ def test_proxy_passes_responses_unchanged(satellite):
     response = _fetch(satellite, '/api/get', headers={'If-None-Match': '*'})
     assert response.code == 200
     assert response.body == b'hello'
+
+    response = _fetch(
+        satellite,
+        '/api/get',
+        method='PROPFIND',
+        allow_nonstandard_methods=True,
+    )
+    assert response.code == 207
+    assert response.body == b'propfind'
 
     response = _post_json(satellite, '/api/save', {}, headers={'X-Answer': '599'})
     assert response.code == 599
