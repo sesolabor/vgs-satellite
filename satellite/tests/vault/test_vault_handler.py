@@ -511,7 +511,9 @@ def test_request_is_refused_when_saving_the_alias_fails(
 
     monkeypatch.setattr('satellite.aliases.store.AliasStore.save', save)
     route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
-    flow = _incoming_request({'redact_ssn': f'{OTHER_SSN}\x00'})
+    # No NUL character in the value: on Postgres it would already fail the
+    # alias lookup, so the save under test would never run.
+    flow = _incoming_request({'redact_ssn': OTHER_SSN})
 
     VaultFlows().request(flow)
 

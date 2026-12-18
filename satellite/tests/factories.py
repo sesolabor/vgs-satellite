@@ -3,7 +3,7 @@ from datetime import datetime
 from importlib import import_module
 from uuid import uuid4
 
-from factory import LazyFunction
+from factory import LazyFunction, Sequence
 from factory.alchemy import SQLAlchemyModelFactory
 from mitmproxy.http import HTTPFlow
 
@@ -31,6 +31,7 @@ class RouteFactory(SQLAlchemyModelFactory):
 
     id = LazyFunction(lambda: str(uuid4()))
     created_at = LazyFunction(lambda: datetime.now())
+    position = Sequence(lambda n: n)
     protocol = 'http'
     source_endpoint = '*'
     destination_override_endpoint = '*'
