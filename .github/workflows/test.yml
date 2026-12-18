@@ -5,7 +5,7 @@ on:
   push:
     branches: [master]
 
-# Pull requests can come from forks, so the job gets a read-only token and no secrets.
+# Pull requests can come from forks, so the jobs get a read-only token and no secrets.
 permissions:
   contents: read
 
@@ -15,15 +15,62 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-and-test:
-    name: lint-and-test
+  test:
+    name: test on ${{ matrix.db }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    services:
+      postgres:
+        # Starts only for the Postgres run. The password is a throwaway for a
+        # database that exists only inside this job.
+        image: ${{ matrix.db == 'postgres' && 'postgres:15.20' || '' }}
+        env:
+          POSTGRES_USER: satellite
+          POSTGRES_PASSWORD: satellite-ci-only
+          POSTGRES_DB: satellite_test
+        options: >-
+          --health-cmd "pg_isready -U satellite -d satellite_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build the test image
         run: docker build --file Dockerfile.test --tag satellite-test .
-      - name: Run make lint test
-        run: docker run --rm --entrypoint make satellite-test lint test
+      # -rs lists every skipped test with its reason, so the logs show which
+      # tests needed Postgres on SQLite and that none were skipped on Postgres.
+      - name: Run make lint test on SQLite
+        if: matrix.db == 'sqlite'
+        run: docker run --rm --env PYTEST_ADDOPTS=-rs --entrypoint make satellite-test lint test
+      - name: Run make test on Postgres
+        if: matrix.db == 'postgres'
+        env:
+          NETWORK: ${{ job.services.postgres.network }}
+        # The test container joins the service's network, where the database
+        # is reachable by the service's name.
+        run: >-
+          docker run --rm --network "$NETWORK"
+          --env PYTEST_ADDOPTS=-rs
+          --env SATELLITE_TEST_DB_URL=postgresql://satellite:satellite-ci-only@postgres:5432/satellite_test
+          --entrypoint make satellite-test test
+
+  # The one check to require: it fails unless the SQLite and Postgres runs both pass.
+  lint-and-test:
+    name: lint-and-test
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that both runs passed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          echo "SQLite and Postgres runs: $RESULT"
+          test "$RESULT" = success
