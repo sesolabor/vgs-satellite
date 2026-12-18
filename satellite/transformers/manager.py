@@ -3,7 +3,7 @@ from typing import Dict
 
 from mitmproxy.http import HTTPFlow
 
-from . import Transformer, TransformerConfig, TransformerType
+from . import PayloadParseError, Transformer, TransformerConfig, TransformerType
 from .form_data import FormDataTransformer
 from .json import JsonTransformer
 from .regex import RegexTransformer
@@ -48,7 +48,10 @@ def transform(flow: HTTPFlow, phase: Phase, rule_entry: RuleEntry) -> bool:
         # Nothing to redact or reveal. Anything else, even whitespace, goes
         # through the transformer and fails if it can't be parsed.
         return False
-    content = phase_obj.content.decode()
+    try:
+        content = phase_obj.content.decode()
+    except UnicodeDecodeError as exc:
+        raise PayloadParseError('Payload is not UTF-8.') from exc
 
     operation = _redact if rule_entry.operation == Operation.REDACT else _reveal
 

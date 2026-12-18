@@ -12,7 +12,7 @@ from satellite.ctx import ProxyContext
 from satellite.operations.operations import CustomScriptOperation
 from satellite.proxy import ProxyMode
 from satellite.routes import Operation, Phase
-from satellite.transformers import manager
+from satellite.transformers import TransformerType, manager
 from satellite.vault.vault_handler import VaultFlows
 from ..factories import RouteFactory, RuleEntryFactory, load_flow
 
@@ -399,27 +399,72 @@ def test_response_with_an_empty_body_passes_through(route_to):
     assert flow.response.content == b''
 
 
+def test_request_with_a_whitespace_only_body_is_refused(route_to):
+    route_to(RuleEntryFactory(transformer_config=['$.ssn']))
+    flow = _incoming_request({})
+    flow.request.content = b' \n'
+
+    VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
+
+
+JSON_SSN = (TransformerType.JSON_PATH, '$.ssn')
+XML_SSN = (TransformerType.XPATH, '//ssn')
+
+
 @pytest.mark.parametrize(
-    'phase, make_flow, refused',
+    'transformer_and_path, status, body, error',
     [
-        (Phase.REQUEST, _incoming_request, REFUSED_REQUEST),
-        (Phase.RESPONSE, _upstream_response, REFUSED_RESPONSE),
+        (JSON_SSN, 404, b'<html>Not found</html>', 'JSONDecodeError'),
+        (JSON_SSN, 302, b'Found. Redirecting', 'JSONDecodeError'),
+        (JSON_SSN, 200, b'{"ssn": "tok_sandbox_abc', 'JSONDecodeError'),
+        (JSON_SSN, 200, b' \n', 'JSONDecodeError'),
+        (JSON_SSN, 200, b'\xff\xd8 tok_sandbox_abc', 'UnicodeDecodeError'),
+        (XML_SSN, 404, b'Not found', 'XMLSyntaxError'),
     ],
 )
-def test_whitespace_only_body_is_refused(route_to, phase, make_flow, refused):
-    route_to(
-        RuleEntryFactory(
-            phase=phase,
-            operation=Operation.REDACT if phase == Phase.REQUEST else Operation.ENRICH,
-            transformer_config=['$.ssn'],
-        )
+def test_response_that_cannot_be_parsed_passes_through(
+    route_to,
+    caplog,
+    transformer_and_path,
+    status,
+    body,
+    error,
+):
+    transformer, path = transformer_and_path
+    entry = RuleEntryFactory(
+        phase=Phase.RESPONSE,
+        operation=Operation.ENRICH,
+        transformer=transformer,
+        transformer_config=[path],
     )
-    flow = make_flow({})
-    getattr(flow, phase.value.lower()).content = b' \n'
+    route_to(entry)
+    flow = _upstream_response({})
+    upstream = flow.response
+    upstream.status_code = status
+    upstream.content = body
 
-    getattr(VaultFlows(), phase.value.lower())(flow)
+    VaultFlows().response(flow)
 
-    _assert_refused(flow, refused)
+    assert flow.response is upstream
+    assert flow.response.status_code == status
+    assert flow.response.content == body
+    [warning] = [r for r in caplog.records if r.levelname == 'WARNING']
+    assert entry.id in warning.message
+    assert entry.rule_chain.id in warning.message
+    assert warning.message.endswith(f': {error}')
+    assert body.decode(errors='ignore') not in caplog.text
+
+
+def test_request_that_cannot_be_parsed_is_refused(route_to):
+    route_to(RuleEntryFactory(transformer_config=['$.redact_ssn']))
+    flow = _incoming_request({})
+    flow.request.content = f'{{"redact_ssn": "{SSN}'.encode()
+
+    VaultFlows().request(flow)
+
+    _assert_refused(flow, REFUSED_REQUEST)
 
 
 def _database_down():

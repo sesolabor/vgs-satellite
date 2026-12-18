@@ -10,6 +10,7 @@ from satellite.aliases import RedactFailed, RevealFailed
 from satellite.operations.pipeline import build_pipeline
 from satellite.routes import Operation, Phase
 from satellite.routes.matcher import match_route
+from satellite.transformers import PayloadParseError
 from satellite.transformers.manager import transform
 
 logger = logging.getLogger()
@@ -127,7 +128,22 @@ class VaultFlows:
                 pipeline.evaluate(flow, phase)
                 operation_applied = True
             else:
-                operation_applied = transform(flow, phase, fltr)
+                try:
+                    operation_applied = transform(flow, phase, fltr)
+                except PayloadParseError as exc:
+                    if phase == Phase.REQUEST:
+                        raise  # It may still hold a value to tokenize.
+                    # This filter revealed nothing, so its body can go back
+                    # as the upstream sent it.
+                    logger.warning(
+                        'Filter %s of route %s could not parse the response of'
+                        ' flow %s and left it unchanged: %s',
+                        fltr.id,
+                        route.id,
+                        flow.id,
+                        type(exc.__cause__ or exc).__name__,
+                    )
+                    operation_applied = False
             matched_filters.append(
                 {
                     'id': fltr.id,

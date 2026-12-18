@@ -2,15 +2,16 @@ from typing import Callable
 
 from lxml import etree
 
-from . import Transformer, TransformerError
+from . import PayloadParseError, Transformer, TransformerError
 
 
 class XMLTransformer(Transformer):
     def transform(self, payload: str, operation: Callable) -> str:
         try:
             root = etree.fromstring(payload)
-        except etree.XMLSyntaxError as exc:
-            raise TransformerError(f'Invalid XML payload: {exc}.') from exc
+        # lxml raises ValueError for a str payload with an encoding declaration.
+        except (etree.XMLSyntaxError, ValueError) as exc:
+            raise PayloadParseError(f'Invalid XML payload: {exc}.') from exc
 
         has_matches = False
         for expr in self.config.array:
