@@ -1,4 +1,5 @@
 import base64
+import http.client
 import json
 import os
 import socket
@@ -18,6 +19,7 @@ from tornado.testing import AsyncHTTPTestCase
 from tornado.web import Application, RequestHandler
 
 from satellite.config import SatelliteConfig
+from satellite.tests.controller.test_route_handlers import CREATE_ROUTE_REQUEST
 from satellite.web_application import (
     MAX_BODY_SIZE,
     PublicApplication,
@@ -435,8 +437,13 @@ def test_only_the_public_port_listens_on_all_interfaces(
     assert listening_addresses(ports['forward']) == set()
 
 
-def test_upstream_url_without_routes(tmp_path):
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), FakeUpstream)
+class KeepAliveUpstream(FakeUpstream):
+    protocol_version = 'HTTP/1.1'  # So the proxy keeps client connections open.
+
+
+def test_upstream_url_without_inbound_routes(tmp_path):
+    FakeUpstream.received_headers.clear()
+    upstream = ThreadingHTTPServer(('127.0.0.1', 0), KeepAliveUpstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
     ports = {name: _free_port() for name in ['public', 'api', 'reverse', 'forward']}
     proc = _run_satellite(
@@ -450,14 +457,56 @@ def test_upstream_url_without_routes(tmp_path):
         SATELLITE_UPSTREAM_URL=f'http://127.0.0.1:{upstream.server_port}',
     )
     client = HTTPClient()
+    api_url = f'http://127.0.0.1:{ports["api"]}'
+
+    def fetch_through_both_ports():
+        return [
+            client.fetch(f'http://127.0.0.1:{ports[port]}/api/get', raise_error=False)
+            for port in ['reverse', 'public']
+        ]
+
+    def assert_refused():
+        for response in fetch_through_both_ports():
+            assert response.code == 503
+            assert response.headers['Content-Type'] == 'application/json'
+            assert json.loads(response.body)['error']['reason'] == 'No inbound routes'
+        assert FakeUpstream.received_headers == []
+
     try:
         _wait_until_started(proc, client, ports['public'], tmp_path)
-        response = client.fetch(
-            f'http://127.0.0.1:{ports["public"]}/api/get',
-            raise_error=False,
+
+        # An empty database must not turn redaction off.
+        assert_refused()
+
+        route = json.loads(
+            client.fetch(
+                f'{api_url}/route',
+                method='POST',
+                body=json.dumps(CREATE_ROUTE_REQUEST),
+                headers={'Content-Type': 'application/json'},
+            ).body
         )
-        assert response.code == 200
-        assert response.body == b'hello'
+        for response in fetch_through_both_ports():
+            assert response.code == 200
+            assert response.body == b'hello'
+        # A client that keeps its connection open.
+        kept_open = http.client.HTTPConnection('127.0.0.1', ports['reverse'])
+        kept_open.request('GET', '/api/get')
+        assert kept_open.getresponse().read() == b'hello'
+        kept_open_socket = kept_open.sock
+        assert len(FakeUpstream.received_headers) == 3
+
+        client.fetch(f'{api_url}/route/{route["id"]}', method='DELETE')
+        FakeUpstream.received_headers.clear()
+        assert_refused()
+        kept_open.request('GET', '/api/get')
+        assert kept_open.getresponse().status == 503
+        assert kept_open.sock is kept_open_socket
+        assert FakeUpstream.received_headers == []
+        kept_open.close()
+
+        log = (tmp_path / 'satellite.log').read_text()
+        assert log.count('no inbound routes are configured') == 1
     finally:
         client.close()
         proc.terminate()

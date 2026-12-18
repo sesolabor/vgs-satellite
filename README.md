@@ -199,7 +199,9 @@ A client that sends a large body without first waiting for `Expect: 100-continue
 
 **Every endpoint that reveals values must refuse callers who are not logged in.** Anyone can call `/api/*`, and Satellite does not check who they are. A route filter that reveals values in the response (an `ENRICH` filter in the `RESPONSE` phase) reveals them in every response below 400 of the endpoints it matches, whoever called, including a 3xx redirect. Satellite reveals nothing in a 4xx or 5xx response, so the upstream's own login protects the values. An endpoint that answers below 400 without a login and returns what it was sent, such as a search, a validation, a create that returns the record, or a redirect to a login page that carries the request, would give the real value of any alias to anyone who has the alias.
 
-`SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams, and it works when there is no inbound route at all. It takes a scheme, host and port, without a path, and Satellite refuses to start with an invalid one. It works with public mode on or off.
+`SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams. It takes a scheme, host and port, without a path, and Satellite refuses to start with an invalid one. It works with public mode on or off.
+
+**With an upstream URL set and no inbound route at all, the reverse proxy refuses every request**, on its own port and through `/api/*`, so an empty or wiped database never passes values to the upstream unredacted. It answers 503 with a JSON error whose `reason` is `No inbound routes`, sends nothing to the upstream, and logs one warning, without request data, after it starts. The routes API keeps working, so routes can still be loaded, and requests are passed on again as soon as one inbound route exists. A request that matches no filter of an existing inbound route is passed on as usual.
 
 #### UI
 
