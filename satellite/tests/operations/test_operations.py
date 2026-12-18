@@ -2,6 +2,7 @@ from unittest.mock import ANY, Mock
 
 import pytest
 from freezegun import freeze_time
+from mitmproxy.net.http import Headers
 from pylarky.model.http_message import HttpMessage
 
 from satellite.audit_logs.records import OperationLogRecord
@@ -180,3 +181,35 @@ def test_custom_script_operation():
         route_id='route-id', filter_id='filter-id', script='custom script'
     )
     assert operation.code == 'custom script'
+
+
+class AddHeaderOperation(Operation):
+    operation_name = 'add-header-test-operation'
+
+    @property
+    def code(self):
+        return '''
+request.add_header("X-Added", "yes")
+request
+        '''
+
+
+def test_evaluate_keeps_repeated_headers(monkeypatch):
+    monkeypatch.setattr(
+        'satellite.operations.operations.get_proxy_context',
+        Mock(return_value=ProxyContext(mode=ProxyMode.REVERSE, port=9098)),
+    )
+    monkeypatch.setattr('satellite.operations.pipeline.audit_logs.emit', Mock())
+    flow = load_flow('http_raw')
+    flow.request.headers = Headers(
+        [(b'Cookie', b'session=1'), (b'Cookie', b'theme=dark')]
+    )
+
+    AddHeaderOperation(route_id='route-id', filter_id='filter-id').evaluate(
+        flow, Phase.REQUEST
+    )
+
+    # The script sees them as one joined value, which a server reads as one
+    # cookie holding "1, theme=dark".
+    assert flow.request.headers.get_all('Cookie') == ['session=1', 'theme=dark']
+    assert flow.request.headers['X-Added'] == 'yes'

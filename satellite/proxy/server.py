@@ -41,12 +41,12 @@ class ProxyServer(BaseProxyServer):
         handler.handle()
 
     def _get_upstream(self):
+        if self._upstream_url:
+            return self._upstream_url
         # Runs in the client connection's thread, which does nothing else with
         # the DB.
         try:
             routes = route_manager.get_all_by_type(is_outbound=False)
-            return routes and (
-                self._upstream_url or routes[0].destination_override_endpoint
-            )
+            return routes and routes[0].destination_override_endpoint
         finally:
             db.end_transaction()

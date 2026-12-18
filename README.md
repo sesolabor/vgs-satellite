@@ -184,10 +184,25 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 
 - Satellite refuses to start in public mode without an API username and password. It compares them in constant time.
 - The API and reverse proxy ports listen only on `127.0.0.1`, and the forward proxy does not start.
-- Requests are not kept in memory, so the `/flows` page and audit logs stay empty. Logs leave out query strings, request contents and the alias in `/aliases/<alias>`.
-- The reverse proxy passes the upstream's status, headers and cookies through. When the reverse proxy does not answer, the public port returns 502.
+- Requests are not kept once they finish, so the `/flows` page and audit logs stay empty. Logs leave out query strings, request contents and the alias in `/aliases/<alias>`.
+- The reverse proxy passes the upstream's status, headers and cookies through, including every value of a repeated header, in order. When the reverse proxy does not answer, the public port returns 502.
+- Satellite refuses to start when an API username or password is set without the public port, since the API checks them only in public mode.
+
+`/api/*` holds each request and its response in memory before passing them on, so it does not stream. It has these limits:
+
+| Limit | Value | When it is passed |
+| --- | --- | --- |
+| Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message, and the connection closes |
+| Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message, as soon as the response passes the limit |
+| Time for the upstream to answer in full | 300 seconds | 504 with a plain text message |
+
+A client that sends a large body without first waiting for `Expect: 100-continue` may see the connection close before it reads the 413. A streamed response, such as server-sent events, long polling or a chunked download, reaches the client only once the upstream has finished it. `/api/*` does not support WebSockets or other protocol upgrades: it removes the `Upgrade` and `Connection` headers, so the upstream sees an ordinary request. Use the reverse proxy port for these where it is reachable.
+
+**Every endpoint that reveals values must refuse callers who are not logged in.** Anyone can call `/api/*`, and Satellite does not check who they are. A route filter that reveals values in the response (an `ENRICH` filter in the `RESPONSE` phase) reveals them in every response below 400 of the endpoints it matches, whoever called, including a 3xx redirect. Satellite reveals nothing in a 4xx or 5xx response, so the upstream's own login protects the values. An endpoint that answers below 400 without a login and returns what it was sent, such as a search, a validation, a create that returns the record, or a redirect to a login page that carries the request, would give the real value of any alias to anyone who has the alias.
 
 `SATELLITE_UPSTREAM_URL` (or `--upstream-url`, or `upstream_url` in the config file) replaces the inbound route's `destination_override_endpoint`, so one routes file works with several upstreams. It takes a scheme, host and port, without a path, and Satellite refuses to start with an invalid one. It works with public mode on or off.
+
+**With an upstream URL set and no inbound route at all, the reverse proxy refuses every request**, on its own port and through `/api/*`, so an empty or wiped database never passes values to the upstream unredacted. It answers 503 with a JSON error whose `reason` is `No inbound routes`, sends nothing to the upstream, and logs one warning, without request data, after it starts. The routes API keeps working, so routes can still be loaded, and requests are passed on again as soon as one inbound route exists. A request that matches no filter of an existing inbound route is passed on as usual.
 
 #### UI
 

@@ -66,25 +66,30 @@ def configure(config_path: str = None, **kwargs):
     for name in DB_ENV_VARS:
         params.pop(name, None)
     params.update(_get_db_params(kwargs, params_from_file))
-
-    schema = SatelliteConfigSchema(unknown='EXCLUDE')
-    errors = schema.validate(params)
-    if errors:
-        raise InvalidConfigError(errors)
-
-    config = SatelliteConfig(**schema.dump(params))
-    if not config.db_url and Path(config.db_path).is_dir():
-        raise InvalidConfigError(f'The DB path {config.db_path} is a directory.')
+    config = _load(params)
     if config.public and not (config.api_username and config.api_password):
         raise InvalidConfigError(
             'An API username and password (SATELLITE_API_USERNAME and '
             'SATELLITE_API_PASSWORD) are required when the public port is set.'
         )
+    if (config.api_username or config.api_password) and not config.public:
+        # The API checks them only in public mode, so without the public port
+        # it would answer anyone.
+        raise InvalidConfigError(
+            'An API username or password (SATELLITE_API_USERNAME or '
+            'SATELLITE_API_PASSWORD) is set, but the API checks them only when '
+            'the public port (SATELLITE_PUBLIC_PORT) is set. Set the public '
+            'port, or remove the username and password.'
+        )
     if config.upstream_url:
         try:
             server_spec.parse(config.upstream_url)
-        except ValueError as exc:
-            raise InvalidConfigError(f'Invalid upstream URL: {exc}') from exc
+        except ValueError:
+            # The parser's message quotes the URL, which may hold a password.
+            raise InvalidConfigError(
+                'Invalid upstream URL. It takes a scheme, host and port, '
+                'without a path, such as https://app.example.com:443.'
+            ) from None
 
     global __config
     __config = config
@@ -93,6 +98,27 @@ def configure(config_path: str = None, **kwargs):
 
 def get_config() -> SatelliteConfig:
     return __config
+
+
+def read_db_config() -> SatelliteConfig:
+    """
+    Reads only the DB settings, for the migrations, so that settings they
+    don't use, such as the API credentials, can't stop them. The DB settings
+    follow configure()'s rule: see _get_db_params(). The other settings keep
+    their defaults.
+    """
+    return _load(_get_db_params({}, _get_params_from_config_file()))
+
+
+def _load(params: dict) -> SatelliteConfig:
+    schema = SatelliteConfigSchema(unknown='EXCLUDE')
+    errors = schema.validate(params)
+    if errors:
+        raise InvalidConfigError(errors)
+    config = SatelliteConfig(**schema.dump(params))
+    if not config.db_url and Path(config.db_path).is_dir():
+        raise InvalidConfigError(f'The DB path {config.db_path} is a directory.')
+    return config
 
 
 def _get_db_params(command_line: dict, config_file: dict) -> dict:

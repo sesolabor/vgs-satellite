@@ -2,17 +2,24 @@ import asyncio
 import logging
 import re
 import signal
+import sys
 import traceback
 from functools import partial
 from pathlib import Path
-from typing import List, Tuple
 
 from tornado import autoreload
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from tornado.httputil import HTTPHeaders
 from tornado.ioloop import IOLoop
 from tornado.log import app_log
-from tornado.web import Application, HTTPError, RequestHandler, StaticFileHandler
+from tornado.simple_httpclient import HTTPTimeoutError
+from tornado.web import (
+    Application,
+    HTTPError,
+    RequestHandler,
+    StaticFileHandler,
+    stream_request_body,
+)
 
 from .config import SatelliteConfig
 from .controller import (
@@ -49,6 +56,30 @@ HOP_BY_HOP_HEADERS = frozenset(
 
 # The characters Tornado refuses in a header value.
 CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f]')
+
+# Limits of the reverse proxy on the public port, which holds a request and
+# its response in memory. They are the ones Tornado applied by default.
+MAX_BODY_SIZE = 100 * 1024 * 1024  # Bytes, for a request and for a response.
+REQUEST_TIMEOUT = 300  # Seconds for the whole exchange with the upstream.
+
+
+class _ResponseTooLarge(Exception):
+    """Stops the fetch of a response larger than MAX_BODY_SIZE."""
+
+
+def _is_not_response_too_large(record: logging.LogRecord) -> bool:
+    # Tornado's client logs an exception from a streaming callback as
+    # uncaught, then again as the private exception it raises in its place.
+    # Stopping a large response is expected, and the handler logs it itself.
+    error = record.exc_info and record.exc_info[1]
+    while error is not None:
+        if isinstance(error, _ResponseTooLarge):
+            return False
+        error = error.__context__
+    return True
+
+
+app_log.addFilter(_is_not_response_too_large)
 
 
 class IndexHandler(BaseHandler):
@@ -121,39 +152,103 @@ class _AnyMethod:
         return True
 
 
+@stream_request_body
 class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
-    """Passes a request to the reverse proxy and its response back as is."""
+    """
+    Passes a request to the reverse proxy and its response back as is. Both
+    are held in memory, up to MAX_BODY_SIZE each, and the reverse proxy has
+    REQUEST_TIMEOUT seconds to answer.
+    """
 
-    # Tornado answers 405 to a method outside SUPPORTED_METHODS, and once
-    # prepare() has finished the request it calls no handler method, so every
+    # Tornado answers 405 to a method outside SUPPORTED_METHODS, so every
     # method is proxied, whatever its name.
     SUPPORTED_METHODS = _AnyMethod()
 
     def initialize(self, reverse_proxy_port: int, http_client: AsyncHTTPClient):
         self._reverse_proxy_port = reverse_proxy_port
         self._http_client = http_client
+        self._body = bytearray()
 
-    async def prepare(self):
+    def prepare(self):
+        # The body arrives in data_received(), which refuses one over the
+        # limit with a clear answer, so the connection must not refuse it
+        # first with a bare 400.
+        self.request.connection.set_max_body_size(sys.maxsize)
+        self._method = self.request.method
+        # Parsed as Tornado parses it, which answers 400 when it can't.
+        content_length = self.request.headers.get('Content-Length', '')
+        try:
+            declared_size = int(content_length.split(',')[0])
+        except ValueError:
+            declared_size = 0
+        if declared_size > MAX_BODY_SIZE:
+            self._refuse_large_body()
+            return
+        # Once the body has arrived, Tornado calls the handler method named
+        # after the request's method, and some names, such as FINISH or WRITE,
+        # are its own methods. So every request runs proxy(), which puts the
+        # method back.
+        self.request.method = 'PROXY'
+
+    def data_received(self, chunk: bytes):
+        self._body += chunk
+        if len(self._body) > MAX_BODY_SIZE:  # A chunked body.
+            self._refuse_large_body()
+
+    async def proxy(self):
         request = self.request
+        request.method = self._method
+        response_body = bytearray()
+        response_size = 0
+
+        def keep_response_body(chunk: bytes):
+            nonlocal response_size
+            response_size += len(chunk)
+            if response_size > MAX_BODY_SIZE:
+                # Tornado's client then closes the connection and fails the
+                # fetch, instead of reading the rest of the response.
+                raise _ResponseTooLarge
+            response_body.extend(chunk)
+
         try:
             response = await self._http_client.fetch(
                 HTTPRequest(
                     f'http://127.0.0.1:{self._reverse_proxy_port}{request.uri}',
                     method=request.method,
-                    headers=HTTPHeaders(_end_to_end_headers(request.headers)),
+                    headers=_end_to_end_headers(request.headers),
                     body=(
-                        request.body
-                        if request.body or request.method in ('PATCH', 'POST', 'PUT')
+                        bytes(self._body)
+                        if self._body or request.method in ('PATCH', 'POST', 'PUT')
                         else None
                     ),
                     allow_nonstandard_methods=True,
                     decompress_response=False,
                     follow_redirects=False,
-                    request_timeout=300,
+                    request_timeout=REQUEST_TIMEOUT,
+                    streaming_callback=keep_response_body,
                 ),
                 raise_error=False,
             )
-        except Exception as exc:  # The reverse proxy did not answer.
+        except HTTPTimeoutError as exc:
+            if exc.message != 'Timeout during request':
+                # The request waited in the client's queue or for a connection
+                # to the reverse proxy, which did not answer.
+                logger.error('No answer from the reverse proxy: HTTPTimeoutError')
+                self.send_error(502)
+                return
+            self._answer_with_error(
+                504,
+                f'The upstream did not answer within {REQUEST_TIMEOUT} seconds.',
+            )
+            return
+        except Exception as exc:
+            if response_size > MAX_BODY_SIZE:  # Stopped by keep_response_body.
+                self._answer_with_error(
+                    502,
+                    f'The upstream\'s response is larger than {MAX_BODY_SIZE} bytes.',
+                )
+                return
+            # The reverse proxy did not answer.
             logger.error(f'No answer from the reverse proxy: {type(exc).__name__}')
             self.send_error(502)
             return
@@ -161,24 +256,39 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
         self.set_status(response.code, response.reason)
         for name in ['Content-Type', 'Date', 'Server']:
             self.clear_header(name)
-        for name, value in _end_to_end_headers(response.headers):
+        for name, value in _end_to_end_headers(response.headers).get_all():
             # Tornado refuses control characters in a header value, so they
             # are passed as spaces, the same as a tab is whitespace there.
             self.add_header(name, CONTROL_CHARACTERS.sub(' ', value))
-        if response.body:
-            self.write(response.body)
+        if response_body:
+            self.write(bytes(response_body))
         self.finish()
 
     def compute_etag(self):
         return None  # Only the upstream's own ETag is passed through.
 
+    def _refuse_large_body(self):
+        self._answer_with_error(
+            413,
+            f'The request body is larger than {MAX_BODY_SIZE} bytes.',
+        )
 
-def _end_to_end_headers(headers: HTTPHeaders) -> List[Tuple[str, str]]:
-    return [
-        (name, value)
-        for name, value in headers.get_all()
-        if name.lower() not in HOP_BY_HOP_HEADERS
-    ]
+    def _answer_with_error(self, status: int, message: str):
+        self.request.method = self._method  # For the access log.
+        logger.warning(message)
+        self.set_status(status)
+        self.set_header('Content-Type', 'text/plain; charset=UTF-8')
+        self.finish(message)
+
+
+def _end_to_end_headers(headers: HTTPHeaders) -> HTTPHeaders:
+    # add() keeps every value of a repeated header, such as two Cookie lines,
+    # in order.
+    end_to_end = HTTPHeaders()
+    for name, value in headers.get_all():
+        if name.lower() not in HOP_BY_HOP_HEADERS:
+            end_to_end.add(name, value)
+    return end_to_end
 
 
 class PublicApplication(Application):
@@ -192,8 +302,14 @@ class PublicApplication(Application):
         reverse_proxy = {
             'reverse_proxy_port': config.reverse_proxy_port,
             # Tornado's shared client runs only 10 requests at once and fails
-            # the rest after 20 seconds in its queue.
-            'http_client': AsyncHTTPClient(force_instance=True, max_clients=1000),
+            # the rest after 20 seconds in its queue. The handler keeps a
+            # response only up to its own limit, and the client must not
+            # close the connection first, as if the reverse proxy had failed.
+            'http_client': AsyncHTTPClient(
+                force_instance=True,
+                max_clients=1000,
+                max_body_size=sys.maxsize,
+            ),
         }
         super().__init__(
             handlers=[

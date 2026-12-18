@@ -1,4 +1,5 @@
 import base64
+import http.client
 import json
 import os
 import socket
@@ -8,14 +9,22 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import pytest
-from tornado.httpclient import HTTPClient
+from tornado import gen
+from tornado.httpclient import AsyncHTTPClient, HTTPClient
+from tornado.httputil import HTTPHeaders
 from tornado.testing import AsyncHTTPTestCase
 from tornado.web import Application, RequestHandler
 
 from satellite.config import SatelliteConfig
-from satellite.web_application import PublicApplication, QuietErrorsMixin
+from satellite.tests.controller.test_route_handlers import CREATE_ROUTE_REQUEST
+from satellite.web_application import (
+    MAX_BODY_SIZE,
+    PublicApplication,
+    QuietErrorsMixin,
+)
 
 
 APP_PATH = Path(__file__).parents[2] / 'app.py'
@@ -65,8 +74,10 @@ class FakeUpstream(BaseHTTPRequestHandler):
     """Echoes the request body, with the status asked for in X-Answer."""
 
     received_bodies = []
+    received_headers = []
 
     def do_GET(self):
+        self.received_headers.append(self.headers)
         self._respond(200, b'hello')
 
     def _answer_with_method(self):
@@ -119,6 +130,19 @@ def _run_satellite(tmp_path: Path, **env) -> subprocess.Popen:
     )
 
 
+def _wait_until_started(proc, client, public_port: int, tmp_path: Path):
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            client.fetch(f'http://127.0.0.1:{public_port}/healthz')
+            return
+        except ConnectionRefusedError:
+            pass
+        assert proc.poll() is None, (tmp_path / 'satellite.log').read_text()
+        assert time.monotonic() < deadline, 'Satellite did not start.'
+        time.sleep(0.5)
+
+
 @pytest.fixture(scope='module')
 def satellite(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('public-mode')
@@ -156,17 +180,7 @@ def satellite(tmp_path_factory):
     )
     client = HTTPClient()
     try:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                client.fetch(f'http://127.0.0.1:{ports["public"]}/healthz')
-                break
-            except ConnectionRefusedError:
-                pass
-            assert proc.poll() is None, (tmp_path / 'satellite.log').read_text()
-            assert time.monotonic() < deadline, 'Satellite did not start.'
-            time.sleep(0.5)
-
+        _wait_until_started(proc, client, ports['public'], tmp_path)
         yield {
             'client': client,
             'log_path': tmp_path / 'satellite.log',
@@ -362,6 +376,24 @@ def test_proxy_passes_responses_unchanged(satellite):
     assert json.loads(response.body) == error
 
 
+def test_proxy_passes_repeated_headers_in_order(satellite):
+    headers = HTTPHeaders()
+    for name, value in [
+        ('Cookie', 'session=1'),
+        ('X-Forwarded-For', '10.0.0.1'),
+        ('Cookie', 'theme=dark'),
+        ('X-Forwarded-For', '10.0.0.2'),
+    ]:
+        headers.add(name, value)
+
+    response = _fetch(satellite, '/api/get', headers=headers)
+
+    assert response.code == 200
+    received = FakeUpstream.received_headers[-1]
+    assert received.get_all('Cookie') == ['session=1', 'theme=dark']
+    assert received.get_all('X-Forwarded-For') == ['10.0.0.1', '10.0.0.2']
+
+
 def test_large_body_through_the_proxy(satellite):
     padding = 'x' * 5_000_000
     # Clients such as curl ask the server to confirm before a large body.
@@ -422,6 +454,115 @@ def test_only_the_public_port_listens_on_all_interfaces(
     assert listening_addresses(ports['forward']) == set()
 
 
+class KeepAliveUpstream(FakeUpstream):
+    protocol_version = 'HTTP/1.1'  # So the proxy keeps client connections open.
+
+
+def test_upstream_url_without_inbound_routes(tmp_path):
+    FakeUpstream.received_headers.clear()
+    upstream = ThreadingHTTPServer(('127.0.0.1', 0), KeepAliveUpstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    ports = {name: _free_port() for name in ['public', 'api', 'reverse', 'forward']}
+    proc = _run_satellite(
+        tmp_path,
+        SATELLITE_PUBLIC_PORT=str(ports['public']),
+        SATELLITE_API_PORT=str(ports['api']),
+        SATELLITE_REVERSE_PROXY_PORT=str(ports['reverse']),
+        SATELLITE_FORWARD_PROXY_PORT=str(ports['forward']),
+        SATELLITE_API_USERNAME=USERNAME,
+        SATELLITE_API_PASSWORD=PASSWORD,
+        SATELLITE_UPSTREAM_URL=f'http://127.0.0.1:{upstream.server_port}',
+    )
+    client = HTTPClient()
+    api_url = f'http://127.0.0.1:{ports["api"]}'
+
+    def fetch_through_both_ports():
+        return [
+            client.fetch(f'http://127.0.0.1:{ports[port]}/api/get', raise_error=False)
+            for port in ['reverse', 'public']
+        ]
+
+    def assert_refused():
+        for response in fetch_through_both_ports():
+            assert response.code == 503
+            assert response.headers['Content-Type'] == 'application/json'
+            assert json.loads(response.body)['error']['reason'] == 'No inbound routes'
+        assert FakeUpstream.received_headers == []
+
+    try:
+        _wait_until_started(proc, client, ports['public'], tmp_path)
+
+        # An empty database must not turn redaction off.
+        assert_refused()
+
+        route = json.loads(
+            client.fetch(
+                f'{api_url}/route',
+                method='POST',
+                body=json.dumps(CREATE_ROUTE_REQUEST),
+                headers={'Content-Type': 'application/json'},
+            ).body
+        )
+        for response in fetch_through_both_ports():
+            assert response.code == 200
+            assert response.body == b'hello'
+        # A client that keeps its connection open.
+        kept_open = http.client.HTTPConnection('127.0.0.1', ports['reverse'])
+        kept_open.request('GET', '/api/get')
+        assert kept_open.getresponse().read() == b'hello'
+        kept_open_socket = kept_open.sock
+        assert len(FakeUpstream.received_headers) == 3
+
+        client.fetch(f'{api_url}/route/{route["id"]}', method='DELETE')
+        FakeUpstream.received_headers.clear()
+        assert_refused()
+        kept_open.request('GET', '/api/get')
+        assert kept_open.getresponse().status == 503
+        assert kept_open.sock is kept_open_socket
+        assert FakeUpstream.received_headers == []
+        kept_open.close()
+
+        log = (tmp_path / 'satellite.log').read_text()
+        assert log.count('no inbound routes are configured') == 1
+    finally:
+        client.close()
+        proc.terminate()
+        proc.wait(10)
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def _status_line(satellite, headers: bytes) -> bytes:
+    with socket.create_connection(('127.0.0.1', satellite['ports']['public'])) as sock:
+        sock.sendall(
+            b'POST /api/save HTTP/1.1\r\nHost: satellite\r\n' + headers + b'\r\n'
+        )
+        return sock.makefile('rb').readline()
+
+
+@pytest.mark.parametrize(
+    'content_length',
+    [b'\xb2', b'9' * 5000],
+    ids=['non-ASCII digit', '5000 digits'],
+)
+def test_malformed_content_length_is_a_bad_request(satellite, content_length):
+    status = _status_line(satellite, b'Content-Length: ' + content_length + b'\r\n')
+    assert status.startswith(b'HTTP/1.1 400 ')
+
+
+@pytest.mark.parametrize(
+    'content_length',
+    [b'+104857601', b'104857601, 104857601'],
+    ids=['with a sign', 'repeated'],
+)
+def test_declared_large_body_is_refused_before_it_is_sent(satellite, content_length):
+    status = _status_line(
+        satellite,
+        b'Content-Length: ' + content_length + b'\r\nExpect: 100-continue\r\n',
+    )
+    assert status.startswith(b'HTTP/1.1 413 ')
+
+
 class TestReverseProxyDown(AsyncHTTPTestCase):
     def get_app(self):
         return PublicApplication(
@@ -478,6 +619,178 @@ class TestReverseProxyHeaders(AsyncHTTPTestCase):
         self.assertEqual(response.code, 200)
         self.assertEqual(response.headers['X-Value'], f'{SSN}  end')
         self.assertNotIn(SSN, '\n'.join(logs.output))
+
+
+class SizedUpstream(BaseHTTPRequestHandler):
+    """
+    Answers GET /<n> with n bytes, after X-Delay seconds, and echoes a POST.
+    With X-Stall, it waits that many seconds before sending the last byte.
+    """
+
+    def do_GET(self):
+        time.sleep(float(self.headers.get('X-Delay', 0)))
+        self._respond(b'x' * int(self.path.split('/')[-1]))
+
+    def do_POST(self):
+        self._respond(self.rfile.read(int(self.headers['Content-Length'])))
+
+    def _respond(self, body: bytes):
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        stall = float(self.headers.get('X-Stall', 0))
+        try:
+            self.wfile.write(body[:-1] if stall else body)
+            if stall:
+                self.wfile.flush()
+                time.sleep(stall)
+                self.wfile.write(body[-1:])
+        except ConnectionError:
+            pass  # Satellite stopped reading.
+
+    def log_message(self, *args):
+        pass
+
+
+class SizedUpstreamTestCase(AsyncHTTPTestCase):
+    PATCHES = {}  # Names in satellite.web_application, and their test values.
+
+    def setUp(self):
+        self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), SizedUpstream)
+        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        for name, value in self.PATCHES.items():
+            patcher = mock.patch(f'satellite.web_application.{name}', value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        self.upstream.shutdown()
+        self.upstream.server_close()
+
+    def get_app(self):
+        return PublicApplication(
+            SatelliteConfig(
+                api_password=PASSWORD,
+                api_username=USERNAME,
+                public_port=1,
+                reverse_proxy_port=self.upstream.server_port,
+            )
+        )
+
+
+class TestReverseProxyLimits(SizedUpstreamTestCase):
+    LIMIT = 1000
+    PATCHES = {'MAX_BODY_SIZE': LIMIT, 'REQUEST_TIMEOUT': 1}
+
+    def test_request_body_up_to_the_limit(self):
+        body = b'x' * self.LIMIT
+        response = self.fetch('/api/echo', method='POST', body=body)
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, body)
+
+        response = self.fetch('/api/echo', method='POST', body=body + b'x')
+        self.assertEqual(response.code, 413)
+        self.assertIn(b'larger than 1000 bytes', response.body)
+
+    def test_chunked_request_body_over_the_limit(self):
+        async def produce(write):
+            for _ in range(3):
+                await write(b'x' * 400)
+
+        response = self.fetch(
+            '/api/echo',
+            method='POST',
+            body_producer=produce,
+            headers={'Transfer-Encoding': 'chunked'},
+        )
+        self.assertEqual(response.code, 413)
+        self.assertIn(b'larger than 1000 bytes', response.body)
+
+    def test_response_up_to_the_limit(self):
+        response = self.fetch(f'/api/{self.LIMIT}')
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b'x' * self.LIMIT)
+
+        response = self.fetch(f'/api/{self.LIMIT + 1}')
+        self.assertEqual(response.code, 502)
+        self.assertIn(b'larger than 1000 bytes', response.body)
+
+    def test_response_over_the_limit_is_not_read_to_the_end(self):
+        # The upstream sends more than the limit, then stalls for longer than
+        # the timeout before the response's last byte.
+        with self.assertLogs(level='WARNING') as logs:
+            response = self.fetch(f'/api/{self.LIMIT * 3}', headers={'X-Stall': '2'})
+        self.assertEqual(response.code, 502)
+        self.assertIn(b'larger than 1000 bytes', response.body)
+        self.assertLess(response.request_time, 1)
+        # Not logged as an uncaught exception.
+        self.assertNotIn('tornado.application', {r.name for r in logs.records})
+
+    def test_slow_upstream(self):
+        response = self.fetch('/api/0', headers={'X-Delay': '2'})
+        self.assertEqual(response.code, 504)
+        self.assertIn(b'did not answer within 1 seconds', response.body)
+
+
+class TestReverseProxyRealSizeLimit(SizedUpstreamTestCase):
+    # Tornado's own limits are as large as Satellite's, so only the real one
+    # shows that Satellite's clear answers come first.
+
+    def test_chunked_request_body_over_the_limit(self):
+        async def produce(write):
+            for _ in range(MAX_BODY_SIZE // 2 ** 20):
+                await write(b'x' * 2 ** 20)
+            await write(b'x')
+
+        response = self.fetch(
+            '/api/echo',
+            method='POST',
+            body_producer=produce,
+            headers={'Transfer-Encoding': 'chunked'},
+        )
+        self.assertEqual(response.code, 413)
+        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+
+    def test_response_over_the_limit(self):
+        response = self.fetch(f'/api/{MAX_BODY_SIZE + 1}')
+        self.assertEqual(response.code, 502)
+        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+
+
+class TestReverseProxyQueue(SizedUpstreamTestCase):
+    PATCHES = {'REQUEST_TIMEOUT': 1}
+
+    def get_app(self):
+        # One request at a time, and a queue timeout shorter than the request
+        # timeout, as Tornado's 20 seconds are shorter than Satellite's 300.
+        def one_client(**kwargs):
+            return AsyncHTTPClient(
+                **{**kwargs, 'max_clients': 1, 'defaults': {'connect_timeout': 0.5}}
+            )
+
+        with mock.patch('satellite.web_application.AsyncHTTPClient', one_client):
+            return super().get_app()
+
+    def test_only_a_slow_upstream_is_a_timeout(self):
+        async def fetch_both():
+            slow = self.http_client.fetch(
+                self.get_url('/api/0'),
+                headers={'X-Delay': '2'},
+                raise_error=False,
+            )
+            await gen.sleep(0.2)
+            queued = await self.http_client.fetch(
+                self.get_url('/api/0'),
+                raise_error=False,
+            )
+            return await slow, queued
+
+        slow, queued = self.io_loop.run_sync(fetch_both)
+        self.assertEqual(slow.code, 504)
+        # It never reached the upstream, so it is not the upstream's timeout.
+        self.assertEqual(queued.code, 502)
 
 
 class CrashingHandler(QuietErrorsMixin, RequestHandler):

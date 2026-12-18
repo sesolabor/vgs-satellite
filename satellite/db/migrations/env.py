@@ -3,7 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 
 from satellite import db
-from satellite.config import configure as sat_configure
+from satellite.config import read_db_config
 from satellite.db.models import Base
 
 
@@ -12,8 +12,8 @@ alembic_cfg = context.config
 engine = db.get_engine()
 if engine is None:
     # Picks the DB from the environment and the default config file, with the
-    # app's priority rule.
-    sat_config = sat_configure()
+    # app's priority rule, and skips the settings the migrations don't use.
+    sat_config = read_db_config()
     db.configure(sat_config.db_path, sat_config.db_url)
     fileConfig(alembic_cfg.config_file_name)
 

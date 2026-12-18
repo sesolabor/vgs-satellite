@@ -1,4 +1,5 @@
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -454,3 +455,53 @@ def test_init_does_not_wait_for_a_satellite_in_another_schema(postgres_schemas):
 
         assert _version(db.get_engine()) == HEAD
     other_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    'env',
+    [
+        # The public port given by the --public-port option, or not set.
+        {},
+        {'SATELLITE_PUBLIC_PORT': '8080', 'SATELLITE_API_PASSWORD': 'password'},
+    ],
+)
+def test_migrations_ignore_the_api_credentials(tmp_path, env):
+    # The migrations read only the DB settings, so the API credentials in the
+    # config file can't stop them, whether the app would accept them or not.
+    (tmp_path / 'config.yml').write_text('api_username: satellite\n')
+    alembic_ini = tmp_path / 'alembic.ini'
+    alembic_ini.write_text(
+        '[alembic]\n'
+        f'script_location = {Path(db.__file__).parent / "migrations"}\n'
+        '[loggers]\nkeys = root\n'
+        '[handlers]\nkeys =\n'
+        '[formatters]\nkeys =\n'
+        '[logger_root]\nlevel = WARN\nhandlers =\n'
+    )
+    script = (
+        'import sys\n'
+        'from alembic import command\n'
+        'from alembic.config import Config\n'
+        'command.stamp(Config(sys.argv[1]), "head")\n'
+    )
+
+    result = subprocess.run(
+        [sys.executable, '-c', script, str(alembic_ini)],
+        env={
+            **{
+                name: value
+                for name, value in os.environ.items()
+                if not name.startswith('SATELLITE_')
+            },
+            'PYTHONPATH': str(Path(db.__file__).parents[2]),
+            'SATELLITE_DIR': str(tmp_path),
+            'SATELLITE_DB_PATH': str(tmp_path / 'db.sqlite'),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    engine = create_engine(f'sqlite:///{tmp_path / "db.sqlite"}')
+    assert _version(engine) == HEAD

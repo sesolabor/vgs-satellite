@@ -1,4 +1,5 @@
 import dataclasses
+import traceback
 from pathlib import Path
 from types import MappingProxyType
 
@@ -126,6 +127,32 @@ def test_invalid_upstream_url(monkeypatch, tmp_path, url):
 
     config = configure(upstream_url='https://app.example.com')
     assert config.upstream_url == 'https://app.example.com'
+
+
+@pytest.mark.parametrize(
+    'credentials',
+    [
+        {'api_password': 'password'},
+        {'api_username': 'user'},
+        {'api_username': 'user', 'api_password': 'password'},
+    ],
+)
+def test_credentials_require_the_public_port(monkeypatch, tmp_path, credentials):
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', tmp_path / 'c.yml')
+    # Without the public port the API would not check them.
+    with pytest.raises(InvalidConfigError) as exc_info:
+        configure(**credentials)
+    assert 'SATELLITE_PUBLIC_PORT' in str(exc_info.value)
+
+
+def test_invalid_upstream_url_is_not_quoted(monkeypatch, tmp_path):
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', tmp_path / 'c.yml')
+    with pytest.raises(InvalidConfigError) as exc_info:
+        configure(upstream_url='https://user:Xy9Q@app.example.com/base')
+    # As a startup error would print it, with any exception it was raised from.
+    error = ''.join(traceback.format_exception(exc_info.type, exc_info.value, None))
+    assert 'Invalid upstream URL' in error
+    assert 'Xy9Q' not in error
 
 
 def test_invalid_config_syntax_does_not_quote_values(monkeypatch, tmp_path):

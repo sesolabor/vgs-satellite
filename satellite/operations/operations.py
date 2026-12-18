@@ -96,12 +96,20 @@ class Operation(metaclass=OperationMeta):
 
         if output_message:
             if input_message.headers != output_message.headers:
-                flow_phase_obj.headers = Headers(
-                    [
+                # The script sees a repeated header, such as two Cookie lines,
+                # as one comma-joined value, so a header it left alone keeps
+                # its own lines.
+                fields = []
+                for name, value in output_message.headers.items():
+                    if input_message.headers.get(name) == value:
+                        values = flow_phase_obj.headers.get_all(name)
+                    else:
+                        values = [value]
+                    fields.extend(
                         (name.encode('UTF-8'), value.encode('UTF-8'))
-                        for name, value in output_message.headers.items()
-                    ]
-                )
+                        for value in values
+                    )
+                flow_phase_obj.headers = Headers(fields)
             if input_message.data != output_message.data:
                 flow_phase_obj.text = output_message.data
 
