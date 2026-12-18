@@ -17,6 +17,9 @@ SATELLITE_DIR = Path(
 )
 DEFAULT_CONFIG_PATH = SATELLITE_DIR / 'config.yml'
 DEFAULT_DB_PATH = SATELLITE_DIR / 'db.sqlite'
+# configure() reads these from the environment itself: Click 7 does not say
+# whether an option's value came from the command line or the environment.
+DB_ENV_VARS = {'db_path': 'SATELLITE_DB_PATH', 'db_url': 'SATELLITE_DB_URL'}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,8 +56,17 @@ def init_satellite_dir():
 
 
 def configure(config_path: str = None, **kwargs):
+    """Build the config from kwargs (the command line), then the config file.
+
+    The DB settings are also read from the environment here, so they follow
+    one rule wherever Satellite starts: see _get_db_params().
+    """
     params_from_file = _get_params_from_config_file(config_path)
-    config = _load({**params_from_file, **kwargs})
+    params = {**params_from_file, **kwargs}
+    for name in DB_ENV_VARS:
+        params.pop(name, None)
+    params.update(_get_db_params(kwargs, params_from_file))
+    config = _load(params)
     if config.public and not (config.api_username and config.api_password):
         raise InvalidConfigError(
             'An API username and password (SATELLITE_API_USERNAME and '
@@ -88,16 +100,14 @@ def get_config() -> SatelliteConfig:
     return __config
 
 
-def read_db_config(**kwargs) -> SatelliteConfig:
+def read_db_config() -> SatelliteConfig:
     """
     Reads only the DB settings, for the migrations, so that settings they
-    don't use, such as the API credentials, can't stop them. The other
-    settings keep their defaults.
+    don't use, such as the API credentials, can't stop them. The DB settings
+    follow configure()'s rule: see _get_db_params(). The other settings keep
+    their defaults.
     """
-    params = {**_get_params_from_config_file(), **kwargs}
-    return _load(
-        {name: params[name] for name in ('db_path', 'db_url') if name in params}
-    )
+    return _load(_get_db_params({}, _get_params_from_config_file()))
 
 
 def _load(params: dict) -> SatelliteConfig:
@@ -105,7 +115,38 @@ def _load(params: dict) -> SatelliteConfig:
     errors = schema.validate(params)
     if errors:
         raise InvalidConfigError(errors)
-    return SatelliteConfig(**schema.dump(params))
+    config = SatelliteConfig(**schema.dump(params))
+    if not config.db_url and Path(config.db_path).is_dir():
+        raise InvalidConfigError(f'The DB path {config.db_path} is a directory.')
+    return config
+
+
+def _get_db_params(command_line: dict, config_file: dict) -> dict:
+    """Take db_path or db_url from the highest-priority source that sets one.
+
+    The command line beats the environment, which beats the config file, as
+    for every other setting. Otherwise a db_url in the config file would
+    override an explicit db_path, because a db_url is used instead of a
+    db_path.
+    """
+    environment = {
+        name: os.environ.get(env_var) for name, env_var in DB_ENV_VARS.items()
+    }
+    for source, params in [
+        ('command line', command_line),
+        ('environment', environment),
+        ('config file', config_file),
+    ]:
+        found = {name: params[name] for name in DB_ENV_VARS if params.get(name)}
+        if len(found) > 1:
+            # Never print the values: the DB URL holds a password.
+            raise InvalidConfigError(
+                f'Both db_path and db_url are set in the {source}. '
+                'Set only one of them.'
+            )
+        if found:
+            return found
+    return {}
 
 
 def _get_params_from_config_file(config_path: str = None) -> dict:

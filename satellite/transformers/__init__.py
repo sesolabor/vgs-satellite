@@ -29,3 +29,7 @@ class Transformer(ABC):
 
 class TransformerError(Exception):
     pass
+
+
+class PayloadParseError(TransformerError):
+    """The payload could not be read, so nothing in it was transformed."""

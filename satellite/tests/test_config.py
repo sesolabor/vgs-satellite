@@ -163,3 +163,60 @@ def test_invalid_config_syntax_does_not_quote_values(monkeypatch, tmp_path):
         configure()
     assert 'Xy9Q' not in str(exc_info.value)
     assert 'line 2' in str(exc_info.value)
+
+
+DB_PATH = '/tmp/satellite.sqlite'
+DB_URL = 'postgresql://user:Pa55w0rd@db.example.com/satellite'
+
+
+@pytest.mark.parametrize(
+    'command_line, environment, config_file, expected',
+    [
+        # A DB path from a higher-priority source beats a DB URL.
+        ({'db_path': DB_PATH}, {}, {'db_url': DB_URL}, {'db_path': DB_PATH}),
+        ({}, {'SATELLITE_DB_PATH': DB_PATH}, {'db_url': DB_URL}, {'db_path': DB_PATH}),
+        ({'db_path': DB_PATH}, {'SATELLITE_DB_URL': DB_URL}, {}, {'db_path': DB_PATH}),
+        # And the other way round.
+        ({}, {'SATELLITE_DB_URL': DB_URL}, {'db_path': 'x'}, {'db_url': DB_URL}),
+        ({'db_url': DB_URL}, {'SATELLITE_DB_PATH': 'x'}, {}, {'db_url': DB_URL}),
+        ({'db_url': DB_URL}, {}, {'db_path': 'x'}, {'db_url': DB_URL}),
+        # One source alone.
+        ({}, {}, {'db_url': DB_URL}, {'db_url': DB_URL}),
+        ({}, {'SATELLITE_DB_PATH': DB_PATH}, {}, {'db_path': DB_PATH}),
+        ({}, {'SATELLITE_DB_PATH': DB_PATH}, {'db_path': 'x'}, {'db_path': DB_PATH}),
+    ],
+)
+def test_db_setting_from_the_highest_priority_source(
+    monkeypatch, tmp_path, command_line, environment, config_file, expected
+):
+    config_path = tmp_path / 'config.yml'
+    _write_config(config_path, **config_file)
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', config_path)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    config = configure(**command_line)
+
+    assert {'db_path': config.db_path, 'db_url': config.db_url} == {
+        'db_path': DEFAULT_CONFIG_VALUES['db_path'],
+        'db_url': None,
+        **expected,
+    }
+
+
+@pytest.mark.parametrize('source', ['command_line', 'environment', 'config_file'])
+def test_db_path_and_db_url_in_one_source(monkeypatch, tmp_path, source):
+    config_path = tmp_path / 'config.yml'
+    if source == 'config_file':
+        _write_config(config_path, db_path=DB_PATH, db_url=DB_URL)
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', config_path)
+    if source == 'environment':
+        monkeypatch.setenv('SATELLITE_DB_PATH', DB_PATH)
+        monkeypatch.setenv('SATELLITE_DB_URL', DB_URL)
+    command_line = {'db_path': DB_PATH, 'db_url': DB_URL}
+
+    with pytest.raises(InvalidConfigError) as exc_info:
+        configure(**(command_line if source == 'command_line' else {}))
+
+    assert source.replace('_', ' ') in str(exc_info.value)
+    assert 'Pa55w0rd' not in str(exc_info.value)

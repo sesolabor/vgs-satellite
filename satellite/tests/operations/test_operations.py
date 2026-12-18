@@ -133,7 +133,7 @@ def test_evaluate_ok(phase, monkeypatch, snapshot):
 
 
 @freeze_time('2020-11-18')
-def test_evaluate_error(monkeypatch):
+def test_evaluate_error(monkeypatch, caplog):
     monkeypatch.setattr(
         'satellite.operations.operations.get_proxy_context',
         Mock(
@@ -155,8 +155,11 @@ def test_evaluate_error(monkeypatch):
 
     flow = load_flow('http_raw')
     operation = MockOperation(route_id='route-id', filter_id='filter-id')
-    operation.evaluate(flow, Phase.REQUEST)
+    with pytest.raises(Exception, match='test error'):
+        operation.evaluate(flow, Phase.REQUEST)
 
+    # The caller logs the error, without its message.
+    assert 'test error' not in caplog.text
     mock_emit.assert_called_once_with(
         OperationLogRecord(
             flow_id=flow.id,

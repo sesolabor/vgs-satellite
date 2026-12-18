@@ -2,9 +2,11 @@ import logging
 import re
 from typing import List
 
+from sqlalchemy import func, select
+
 from .expressions import CompositeExpression, ExpressionError
-from ..db import get_session, rollback_on_error, update_model
-from ..db.models.route import Route, RuleEntry
+from ..db import get_session, lock_route_order, rollback_on_error, update_model
+from ..db.models.route import Route, RuleEntry, position_order
 from ..operations.pipeline import build_pipeline
 
 
@@ -24,7 +26,7 @@ def get_all() -> List[Route]:
     session = get_session()
     # Hack to handle transaction isolation. Proper fix is needed (SAT-148).
     session.commit()
-    return session.query(Route).order_by(Route.created_at).all()
+    return session.query(Route).order_by(*position_order(Route)).all()
 
 
 def get_all_by_type(is_outbound: bool) -> List[Route]:
@@ -52,6 +54,11 @@ def create(route_data: dict, store: bool = True) -> Route:
 
     if store:
         session = get_session()
+        lock_route_order(session)
+        # Read in the INSERT itself, which on SQLite holds the write lock.
+        route.position = select(
+            [func.coalesce(func.max(Route.position), -1) + 1]
+        ).as_scalar()
         session.add(route)
         session.commit()
 
@@ -93,6 +100,8 @@ def update(route_id: str, route_data: dict) -> Route:
                 session.delete(filter)
 
         route.rule_entries_list = target_filters
+        # Replacing the list does not renumber the filters it already held.
+        route.rule_entries_list.reorder()
 
     check_route(route)
 
@@ -114,6 +123,8 @@ def delete(route_id: str):
 @rollback_on_error
 def replace(routes_data: List[dict]) -> List[Route]:
     routes = [create(route_data, False) for route_data in routes_data]
+    for position, route in enumerate(routes):
+        route.position = position
 
     session = get_session()
     with session.begin_nested():

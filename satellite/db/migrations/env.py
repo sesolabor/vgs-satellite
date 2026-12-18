@@ -1,4 +1,3 @@
-import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -12,17 +11,9 @@ alembic_cfg = context.config
 
 engine = db.get_engine()
 if engine is None:
-    # Like the app, take the DB from the environment over the config file.
-    sat_config = read_db_config(
-        **{
-            name: os.environ[env_var]
-            for name, env_var in [
-                ('db_path', 'SATELLITE_DB_PATH'),
-                ('db_url', 'SATELLITE_DB_URL'),
-            ]
-            if os.environ.get(env_var)
-        }
-    )
+    # Picks the DB from the environment and the default config file, with the
+    # app's priority rule, and skips the settings the migrations don't use.
+    sat_config = read_db_config()
     db.configure(sat_config.db_path, sat_config.db_url)
     fileConfig(alembic_cfg.config_file_name)
 

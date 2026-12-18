@@ -312,6 +312,23 @@ def test_save_and_reveal_through_the_proxy(satellite):
     assert json.loads(response.body) == {'ssn': SSN}
 
 
+def test_request_that_fails_to_tokenize_never_reaches_the_upstream(satellite):
+    FakeUpstream.received_bodies.clear()
+
+    # The route expects a string, and a list cannot be stored as one value.
+    response = _post_json(satellite, '/api/save', {'ssn': [SSN]})
+
+    assert response.code == 502
+    assert response.headers['Content-Type'] == 'application/json'
+    assert json.loads(response.body) == {
+        'errors': [{'message': 'Satellite could not tokenize this request'}]
+    }
+    assert FakeUpstream.received_bodies == []
+    log = satellite['log_path'].read_text()
+    assert 'Satellite could not process the request' in log
+    assert SSN not in log
+
+
 @pytest.mark.parametrize('status', [201, 401, 500])
 def test_upstream_errors_reveal_nothing(satellite, status):
     response = _post_json(satellite, '/api/save', {'ssn': SSN})
