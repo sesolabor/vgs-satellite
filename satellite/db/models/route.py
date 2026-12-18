@@ -20,7 +20,7 @@ def position_order(model) -> list:
     keep the order they were created in. "IS NULL" works where "NULLS LAST"
     needs SQLite 3.30.
     """
-    return [model.position.is_(None), model.position, model.created_at, model.id]
+    return [model.created_at]
 
 
 class Route(Base):
