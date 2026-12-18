@@ -102,3 +102,23 @@ def test_check_response_status_does_not_match():
     expr = CompositeExpression.build(config)
     flow = load_flow('http_raw')
     assert not expr.evaluate(flow)
+
+
+def test_response_status_does_not_match_a_request():
+    config = {
+        'condition': 'AND',
+        'rules': [
+            {
+                'expression': {
+                    'field': 'Status',
+                    'operator': 'equals',
+                    'type': 'number',
+                    'values': [200],
+                },
+            },
+        ],
+    }
+    expr = CompositeExpression.build(config)
+    flow = load_flow('http_raw')
+    flow.response = None  # Not sent upstream yet.
+    assert not expr.evaluate(flow)
