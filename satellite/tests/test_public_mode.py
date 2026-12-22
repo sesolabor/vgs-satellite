@@ -21,7 +21,7 @@ from tornado.web import Application, RequestHandler
 from satellite.config import SatelliteConfig
 from satellite.tests.controller.test_route_handlers import CREATE_ROUTE_REQUEST
 from satellite.web_application import (
-    MAX_BODY_SIZE,
+    MAX_RESPONSE_SIZE,
     PublicApplication,
     QuietErrorsMixin,
 )
@@ -31,6 +31,7 @@ APP_PATH = Path(__file__).parents[2] / 'app.py'
 USERNAME = 'satellite-user'
 PASSWORD = 'correct-horse-battery'
 SSN = '123-45-6789'
+MAX_REQUEST_SIZE = SatelliteConfig().max_request_size
 ALL_INTERFACES = {'00000000', '00000000000000000000000000000000'}
 LOOPBACK = '0100007F'
 
@@ -80,9 +81,11 @@ class FakeUpstream(BaseHTTPRequestHandler):
 
     received_bodies = []
     received_headers = []
+    received_paths = []
 
     def do_GET(self):
         self.received_headers.append(self.headers)
+        self.received_paths.append(self.path)
         self._respond(200, b'hello')
 
     def _answer_with_method(self):
@@ -411,9 +414,9 @@ def test_proxy_passes_repeated_headers_in_order(satellite):
     headers = HTTPHeaders()
     for name, value in [
         ('Cookie', 'session=1'),
-        ('X-Forwarded-For', '10.0.0.1'),
+        ('X-Tag', 'first'),
         ('Cookie', 'theme=dark'),
-        ('X-Forwarded-For', '10.0.0.2'),
+        ('X-Tag', 'second'),
     ]:
         headers.add(name, value)
 
@@ -422,7 +425,7 @@ def test_proxy_passes_repeated_headers_in_order(satellite):
     assert response.code == 200
     received = FakeUpstream.received_headers[-1]
     assert received.get_all('Cookie') == ['session=1', 'theme=dark']
-    assert received.get_all('X-Forwarded-For') == ['10.0.0.1', '10.0.0.2']
+    assert received.get_all('X-Tag') == ['first', 'second']
 
 
 def test_large_body_through_the_proxy(satellite):
@@ -438,6 +441,27 @@ def test_large_body_through_the_proxy(satellite):
     body = json.loads(response.body)
     assert body['padding'] == padding
     assert body['ssn'] != SSN
+
+
+@pytest.mark.parametrize(
+    'header, size',
+    [(b'\x89PNG\r\n\x1a\n', 1024 * 1024), (b'%PDF-1.7\n', 10 * 1024 * 1024)],
+    ids=['image', '10 MB PDF'],
+)
+def test_save_and_reveal_a_document(satellite, header, size):
+    # A document travels as base64, a third larger than the file.
+    document = base64.b64encode(header + os.urandom(size)).decode()
+
+    response = _post_json(
+        satellite, '/api/save', {'ssn': document}, expect_100_continue=True
+    )
+    assert response.code == 201
+    token = json.loads(response.body)['ssn']
+    assert token != document
+
+    response = _post_json(satellite, '/api/reveal', {'ssn': token})
+    assert response.code == 201
+    assert json.loads(response.body) == {'ssn': document}
 
 
 def test_nothing_is_kept_or_logged(satellite):
@@ -563,11 +587,13 @@ def test_upstream_url_without_inbound_routes(tmp_path):
         upstream.server_close()
 
 
-def _status_line(satellite, headers: bytes) -> bytes:
-    with socket.create_connection(('127.0.0.1', satellite['ports']['public'])) as sock:
-        sock.sendall(
-            b'POST /api/save HTTP/1.1\r\nHost: satellite\r\n' + headers + b'\r\n'
-        )
+def _status_line(
+    satellite, headers: bytes, request: bytes = b'POST /api/save'
+) -> bytes:
+    with socket.create_connection(
+        ('127.0.0.1', satellite['ports']['public']), timeout=10
+    ) as sock:
+        sock.sendall(request + b' HTTP/1.1\r\nHost: satellite\r\n' + headers + b'\r\n')
         return sock.makefile('rb').readline()
 
 
@@ -583,7 +609,7 @@ def test_malformed_content_length_is_a_bad_request(satellite, content_length):
 
 @pytest.mark.parametrize(
     'content_length',
-    [b'+104857601', b'104857601, 104857601'],
+    [b'+%d' % (MAX_REQUEST_SIZE + 1), b'%d, %d' % ((MAX_REQUEST_SIZE + 1,) * 2)],
     ids=['with a sign', 'repeated'],
 )
 def test_declared_large_body_is_refused_before_it_is_sent(satellite, content_length):
@@ -592,6 +618,70 @@ def test_declared_large_body_is_refused_before_it_is_sent(satellite, content_len
         b'Content-Length: ' + content_length + b'\r\nExpect: 100-continue\r\n',
     )
     assert status.startswith(b'HTTP/1.1 413 ')
+
+
+def test_large_body_to_the_api_is_refused_before_it_is_sent(satellite):
+    status = _status_line(
+        satellite,
+        b'Content-Length: %d\r\n' % (MAX_REQUEST_SIZE + 1),
+        request=b'POST /aliases',
+    )
+    assert status.startswith(b'HTTP/1.1 400 ')
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        b'/api/../x',
+        b'/api/./x',
+        b'/api/x/..',
+        b'/api/%2e%2e/x',
+        b'/api/%2E./x',
+        b'/api/..%2fx',
+        b'/api/%252e%252e/x',
+        b'/api/..\\x',
+        b'/aliases/..',
+    ],
+)
+def test_dot_segments_are_refused(satellite, path):
+    FakeUpstream.received_paths.clear()
+    status = _status_line(satellite, b'', request=b'GET ' + path)
+    assert status.startswith(b'HTTP/1.1 400 ')
+    assert FakeUpstream.received_paths == []
+
+
+def test_dots_within_a_segment_pass(satellite):
+    FakeUpstream.received_paths.clear()
+    path = '/api/v1.2/...x/.well-known/a..b'
+    assert _fetch(satellite, path).code == 200
+    assert FakeUpstream.received_paths == [path]
+
+
+@pytest.mark.parametrize('protocol', ['http', 'https, http', 'http, https'])
+def test_plain_http_is_refused(satellite, protocol):
+    FakeUpstream.received_bodies.clear()
+    headers = {'X-Forwarded-Proto': protocol}
+
+    response = _post_json(satellite, '/api/save', {'ssn': SSN}, headers=headers)
+    assert response.code == 403
+    assert response.body == b'Use https.'
+    assert 'Location' not in response.headers
+    assert FakeUpstream.received_bodies == []
+
+    response = _fetch(
+        satellite, '/aliases?q=tok_unknown', auth=(USERNAME, PASSWORD), headers=headers
+    )
+    assert response.code == 403
+
+
+def test_https_passes(satellite):
+    headers = {'X-Forwarded-Proto': 'https'}
+    response = _post_json(satellite, '/api/save', {'ssn': SSN}, headers=headers)
+    assert response.code == 201
+    response = _fetch(
+        satellite, '/aliases?q=tok_unknown', auth=(USERNAME, PASSWORD), headers=headers
+    )
+    assert response.code == 200
 
 
 class TestReverseProxyDown(AsyncHTTPTestCase):
@@ -658,7 +748,10 @@ class SizedUpstream(BaseHTTPRequestHandler):
     With X-Stall, it waits that many seconds before sending the last byte.
     """
 
+    received_paths = []
+
     def do_GET(self):
+        self.received_paths.append(self.path)
         time.sleep(float(self.headers.get('X-Delay', 0)))
         self._respond(b'x' * int(self.path.split('/')[-1]))
 
@@ -684,9 +777,11 @@ class SizedUpstream(BaseHTTPRequestHandler):
 
 
 class SizedUpstreamTestCase(AsyncHTTPTestCase):
+    CONFIG = {}  # Settings other than the defaults.
     PATCHES = {}  # Names in satellite.web_application, and their test values.
 
     def setUp(self):
+        SizedUpstream.received_paths.clear()
         self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), SizedUpstream)
         threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
         for name, value in self.PATCHES.items():
@@ -707,13 +802,15 @@ class SizedUpstreamTestCase(AsyncHTTPTestCase):
                 api_username=USERNAME,
                 public_port=1,
                 reverse_proxy_port=self.upstream.server_port,
+                **self.CONFIG,
             )
         )
 
 
 class TestReverseProxyLimits(SizedUpstreamTestCase):
     LIMIT = 1000
-    PATCHES = {'MAX_BODY_SIZE': LIMIT, 'REQUEST_TIMEOUT': 1}
+    CONFIG = {'max_request_size': LIMIT}
+    PATCHES = {'MAX_RESPONSE_SIZE': LIMIT, 'REQUEST_TIMEOUT': 1}
 
     def test_request_body_up_to_the_limit(self):
         body = b'x' * self.LIMIT
@@ -771,7 +868,7 @@ class TestReverseProxyRealSizeLimit(SizedUpstreamTestCase):
 
     def test_chunked_request_body_over_the_limit(self):
         async def produce(write):
-            for _ in range(MAX_BODY_SIZE // 2 ** 20):
+            for _ in range(MAX_REQUEST_SIZE // 2 ** 20):
                 await write(b'x' * 2 ** 20)
             await write(b'x')
 
@@ -782,12 +879,60 @@ class TestReverseProxyRealSizeLimit(SizedUpstreamTestCase):
             headers={'Transfer-Encoding': 'chunked'},
         )
         self.assertEqual(response.code, 413)
-        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+        self.assertIn(f'larger than {MAX_REQUEST_SIZE} bytes'.encode(), response.body)
 
     def test_response_over_the_limit(self):
-        response = self.fetch(f'/api/{MAX_BODY_SIZE + 1}')
+        response = self.fetch(f'/api/{MAX_RESPONSE_SIZE + 1}')
         self.assertEqual(response.code, 502)
-        self.assertIn(f'larger than {MAX_BODY_SIZE} bytes'.encode(), response.body)
+        self.assertIn(f'larger than {MAX_RESPONSE_SIZE} bytes'.encode(), response.body)
+
+
+class TestReverseProxyRateLimit(SizedUpstreamTestCase):
+    CONFIG = {'rate_limit_per_minute': 3}
+    PATCHES = {'RATE_LIMIT_WINDOW': 0.5}
+
+    def _get(self, *forwarded_for: str, path: str = '/api/0'):
+        headers = HTTPHeaders()
+        for line in forwarded_for:
+            headers.add('X-Forwarded-For', line)
+        return self.fetch(path, headers=headers)
+
+    def test_limits_each_caller(self):
+        for _ in range(3):
+            self.assertEqual(self._get('203.0.113.1').code, 200)
+
+        response = self._get('203.0.113.1')
+        self.assertEqual(response.code, 429)
+        self.assertEqual(response.headers['Retry-After'], '1')
+        # The proxy in front adds the caller last, after any address the
+        # caller sent itself.
+        self.assertEqual(self._get('198.51.100.7, 203.0.113.1').code, 429)
+        self.assertEqual(len(SizedUpstream.received_paths), 3)
+
+        self.assertEqual(self._get('203.0.113.1, 203.0.113.2').code, 200)
+        self.assertEqual(self.fetch('/healthz').code, 200)
+        self.assertEqual(self._get('203.0.113.1', path='/aliases').code, 401)
+
+        time.sleep(0.5)
+        self.assertEqual(self._get('203.0.113.1').code, 200)
+
+    def test_one_caller_without_a_proxy(self):
+        for _ in range(3):
+            self.assertEqual(self._get().code, 200)
+        self.assertEqual(self._get().code, 429)
+
+    def test_one_ipv6_caller_holds_a_64(self):
+        for address in ['2001:db8::1', '2001:db8::2', '2001:db8::ffff:1']:
+            self.assertEqual(self._get(address).code, 200)
+        self.assertEqual(self._get('2001:db8::3').code, 429)
+        self.assertEqual(self._get('2001:db8:0:1::1').code, 200)
+
+    def test_several_forwarded_for_lines_are_refused(self):
+        # Heroku's router adds the caller to the first line only, so the
+        # caller could hide behind a second one.
+        response = self._get('203.0.113.1', '198.51.100.7')
+        self.assertEqual(response.code, 400)
+        self.assertEqual(SizedUpstream.received_paths, [])
 
 
 class TestReverseProxyQueue(SizedUpstreamTestCase):

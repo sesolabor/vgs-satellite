@@ -31,7 +31,11 @@ class SatelliteConfig:
     debug: bool = False
     forward_proxy_port: int = 9099
     log_path: Optional[str] = None
+    # The largest request body the public port accepts, in bytes.
+    max_request_size: int = 20 * 1024 * 1024
     public_port: Optional[int] = None
+    # How many /api/* requests one caller may send the public port in a minute.
+    rate_limit_per_minute: int = 6000
     reverse_proxy_port: int = 9098
     routes_path: Optional[str] = None
     silent: bool = False
@@ -67,6 +71,9 @@ def configure(config_path: str = None, **kwargs):
         params.pop(name, None)
     params.update(_get_db_params(kwargs, params_from_file))
     config = _load(params)
+    for name in ['max_request_size', 'rate_limit_per_minute']:
+        if getattr(config, name) < 1:
+            raise InvalidConfigError(f'{name} must be at least 1.')
     if config.public and not (config.api_username and config.api_password):
         raise InvalidConfigError(
             'An API username and password (SATELLITE_API_USERNAME and '

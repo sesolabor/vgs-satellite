@@ -1,11 +1,16 @@
 import asyncio
+import ipaddress
 import logging
+import math
 import re
 import signal
 import sys
+import time
 import traceback
 from functools import partial
 from pathlib import Path
+from typing import Optional
+from urllib.parse import unquote
 
 from tornado import autoreload
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
@@ -58,13 +63,18 @@ HOP_BY_HOP_HEADERS = frozenset(
 CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f]')
 
 # Limits of the reverse proxy on the public port, which holds a request and
-# its response in memory. They are the ones Tornado applied by default.
-MAX_BODY_SIZE = 100 * 1024 * 1024  # Bytes, for a request and for a response.
+# its response in memory. The request's own limit is a setting,
+# max_request_size. These are the ones Tornado applied by default.
+MAX_RESPONSE_SIZE = 100 * 1024 * 1024  # Bytes.
 REQUEST_TIMEOUT = 300  # Seconds for the whole exchange with the upstream.
+
+# The public port counts each caller's /api/* requests in windows of this
+# many seconds, against the rate_limit_per_minute setting.
+RATE_LIMIT_WINDOW = 60
 
 
 class _ResponseTooLarge(Exception):
-    """Stops the fetch of a response larger than MAX_BODY_SIZE."""
+    """Stops the fetch of a response larger than MAX_RESPONSE_SIZE."""
 
 
 def _is_not_response_too_large(record: logging.LogRecord) -> bool:
@@ -156,17 +166,23 @@ class _AnyMethod:
 class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
     """
     Passes a request to the reverse proxy and its response back as is. Both
-    are held in memory, up to MAX_BODY_SIZE each, and the reverse proxy has
-    REQUEST_TIMEOUT seconds to answer.
+    are held in memory, up to max_request_size and MAX_RESPONSE_SIZE, and the
+    reverse proxy has REQUEST_TIMEOUT seconds to answer.
     """
 
     # Tornado answers 405 to a method outside SUPPORTED_METHODS, so every
     # method is proxied, whatever its name.
     SUPPORTED_METHODS = _AnyMethod()
 
-    def initialize(self, reverse_proxy_port: int, http_client: AsyncHTTPClient):
+    def initialize(
+        self,
+        reverse_proxy_port: int,
+        http_client: AsyncHTTPClient,
+        max_request_size: int,
+    ):
         self._reverse_proxy_port = reverse_proxy_port
         self._http_client = http_client
+        self._max_request_size = max_request_size
         self._body = bytearray()
 
     def prepare(self):
@@ -181,7 +197,7 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
             declared_size = int(content_length.split(',')[0])
         except ValueError:
             declared_size = 0
-        if declared_size > MAX_BODY_SIZE:
+        if declared_size > self._max_request_size:
             self._refuse_large_body()
             return
         # Once the body has arrived, Tornado calls the handler method named
@@ -192,7 +208,7 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
 
     def data_received(self, chunk: bytes):
         self._body += chunk
-        if len(self._body) > MAX_BODY_SIZE:  # A chunked body.
+        if len(self._body) > self._max_request_size:  # A chunked body.
             self._refuse_large_body()
 
     async def proxy(self):
@@ -204,7 +220,7 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
         def keep_response_body(chunk: bytes):
             nonlocal response_size
             response_size += len(chunk)
-            if response_size > MAX_BODY_SIZE:
+            if response_size > MAX_RESPONSE_SIZE:
                 # Tornado's client then closes the connection and fails the
                 # fetch, instead of reading the rest of the response.
                 raise _ResponseTooLarge
@@ -242,10 +258,11 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
             )
             return
         except Exception as exc:
-            if response_size > MAX_BODY_SIZE:  # Stopped by keep_response_body.
+            if response_size > MAX_RESPONSE_SIZE:  # Stopped by keep_response_body.
                 self._answer_with_error(
                     502,
-                    f'The upstream\'s response is larger than {MAX_BODY_SIZE} bytes.',
+                    'The upstream\'s response is larger than '
+                    f'{MAX_RESPONSE_SIZE} bytes.',
                 )
                 return
             # The reverse proxy did not answer.
@@ -270,7 +287,7 @@ class ReverseProxyHandler(QuietErrorsMixin, RequestHandler):
     def _refuse_large_body(self):
         self._answer_with_error(
             413,
-            f'The request body is larger than {MAX_BODY_SIZE} bytes.',
+            f'The request body is larger than {self._max_request_size} bytes.',
         )
 
     def _answer_with_error(self, status: int, message: str):
@@ -291,15 +308,103 @@ def _end_to_end_headers(headers: HTTPHeaders) -> HTTPHeaders:
     return end_to_end
 
 
+@stream_request_body
+class RefusedHandler(QuietErrorsMixin, RequestHandler):
+    """Answers with an error before the request's body is read."""
+
+    SUPPORTED_METHODS = _AnyMethod()
+
+    def initialize(self, status: int, message: str, headers: dict = None):
+        # Not self._headers, which is RequestHandler's own.
+        self._refusal = (status, message, headers or {})
+
+    def prepare(self):
+        status, message, headers = self._refusal
+        self.set_status(status)
+        for name, value in headers.items():
+            self.set_header(name, value)
+        self.set_header('Content-Type', 'text/plain; charset=UTF-8')
+        self.finish(message)
+
+    def data_received(self, chunk: bytes):
+        pass
+
+
+class _RateLimiter:
+    """Counts each caller's requests in fixed windows of RATE_LIMIT_WINDOW."""
+
+    def __init__(self, limit: int):
+        self._limit = limit
+        self._counts = {}
+        self._window_end = 0.0
+
+    def seconds_to_wait(self, caller: str) -> int:
+        """Counts the caller's request, or says how long it must wait."""
+        now = time.monotonic()
+        if now >= self._window_end:
+            # Forgetting every caller at once keeps the memory used to the
+            # callers of one window.
+            self._counts.clear()
+            self._window_end = now + RATE_LIMIT_WINDOW
+        count = self._counts.get(caller, 0)
+        if count >= self._limit:
+            return max(1, math.ceil(self._window_end - now))
+        self._counts[caller] = count + 1
+        return 0
+
+
+def _has_dot_segment(path: str) -> bool:
+    # Decoded again and again, since a server behind may decode a path more
+    # than once. Some servers also read a backslash as a slash.
+    while True:
+        if {'.', '..'} & set(re.split(r'[/\\]', path)):
+            return True
+        decoded = unquote(path)
+        if decoded == path:
+            return False
+        path = decoded
+
+
+def _caller(request) -> Optional[str]:
+    """
+    The address that sent the request, or None when it can't be known.
+
+    Behind a proxy such as Heroku's router, the socket's peer is the proxy, so
+    the caller is the address the proxy adds at the end of X-Forwarded-For. A
+    client may send its own X-Forwarded-For first, and Heroku's router then
+    adds the caller at the end of the first line, so a request with several
+    lines has no caller Satellite can trust.
+    """
+    forwarded = request.headers.get_list('X-Forwarded-For')
+    if len(forwarded) > 1:
+        return None
+    address = forwarded[0].split(',')[-1].strip() if forwarded else request.remote_ip
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 6:
+        # One IPv6 client usually holds a whole /64.
+        return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+    return str(ip)
+
+
 class PublicApplication(Application):
     """
     Serves on one port what a client of Satellite needs: the alias API, behind
     HTTP Basic auth, and the reverse proxy. Every other path is not found.
+
+    It expects to sit behind a proxy that ends TLS and sets X-Forwarded-Proto
+    and X-Forwarded-For, such as Heroku's router. It refuses a request that
+    came in over plain http, a path with a . or .. segment, and /api/* requests
+    from a caller over rate_limit_per_minute.
     """
 
     def __init__(self, config: SatelliteConfig):
+        self._rate_limiter = _RateLimiter(config.rate_limit_per_minute)
         credentials = {'credentials': (config.api_username, config.api_password)}
         reverse_proxy = {
+            'max_request_size': config.max_request_size,
             'reverse_proxy_port': config.reverse_proxy_port,
             # Tornado's shared client runs only 10 requests at once and fails
             # the rest after 20 seconds in its queue. The handler keeps a
@@ -321,6 +426,37 @@ class PublicApplication(Application):
             default_handler_class=PublicNotFoundHandler,
             log_function=_log_public_request,
         )
+
+    def find_handler(self, request, **kwargs):
+        refusal = self._refusal(request)
+        if refusal:
+            return self.get_handler_delegate(request, RefusedHandler, refusal)
+        return super().find_handler(request, **kwargs)
+
+    def _refusal(self, request) -> Optional[dict]:
+        # Without a proxy in front there is no X-Forwarded-Proto, as when
+        # Satellite runs on one's own machine. A redirect would have the
+        # client send its request, and any value in it, a second time.
+        protocols = request.headers.get_list('X-Forwarded-Proto')
+        if protocols and protocols != ['https']:
+            return {'status': 403, 'message': 'Use https.'}
+        if _has_dot_segment(request.path):
+            return {'status': 400, 'message': 'A path with a . or .. segment.'}
+        if request.path.startswith('/api/'):
+            caller = _caller(request)
+            if caller is None:
+                return {
+                    'status': 400,
+                    'message': 'More than one X-Forwarded-For header.',
+                }
+            seconds = self._rate_limiter.seconds_to_wait(caller)
+            if seconds:
+                return {
+                    'status': 429,
+                    'message': f'Too many requests. Try again in {seconds} seconds.',
+                    'headers': {'Retry-After': str(seconds)},
+                }
+        return None
 
 
 def _log_public_request(handler: RequestHandler):
@@ -417,7 +553,10 @@ class WebApplication(Application):
 
         if self.config.public:
             self.listen(self.config.web_server_port, address='127.0.0.1')
-            PublicApplication(self.config).listen(self.config.public_port)
+            PublicApplication(self.config).listen(
+                self.config.public_port,
+                max_body_size=self.config.max_request_size,
+            )
             logger.info(f'Public server listening at {self.config.public_port} port.')
         else:
             self.listen(self.config.web_server_port)

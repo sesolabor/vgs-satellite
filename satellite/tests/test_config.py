@@ -18,7 +18,9 @@ DEFAULT_CONFIG_VALUES = MappingProxyType(
         'debug': False,
         'forward_proxy_port': 9099,
         'log_path': None,
+        'max_request_size': 20 * 1024 * 1024,
         'public_port': None,
+        'rate_limit_per_minute': 6000,
         'reverse_proxy_port': 9098,
         'routes_path': None,
         'silent': False,
@@ -143,6 +145,16 @@ def test_credentials_require_the_public_port(monkeypatch, tmp_path, credentials)
     with pytest.raises(InvalidConfigError) as exc_info:
         configure(**credentials)
     assert 'SATELLITE_PUBLIC_PORT' in str(exc_info.value)
+
+
+@pytest.mark.parametrize('name', ['max_request_size', 'rate_limit_per_minute'])
+def test_limits_must_be_positive(monkeypatch, tmp_path, name):
+    monkeypatch.setattr('satellite.config.DEFAULT_CONFIG_PATH', tmp_path / 'c.yml')
+    for value in [0, -1]:
+        with pytest.raises(InvalidConfigError) as exc_info:
+            configure(**{name: value})
+        assert name in str(exc_info.value)
+    assert getattr(configure(**{name: 1}), name) == 1
 
 
 def test_invalid_upstream_url_is_not_quoted(monkeypatch, tmp_path):

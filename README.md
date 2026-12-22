@@ -135,6 +135,17 @@ Options:
                                   proxy does not start and requests are not
                                   kept in memory.
 
+  --max-request-size INTEGER      [env:SATELLITE_MAX_REQUEST_SIZE]
+                                  (default:20971520) The largest request body,
+                                  in bytes, the public port accepts. It
+                                  answers 413 to a larger one.
+
+  --rate-limit-per-minute INTEGER
+                                  [env:SATELLITE_RATE_LIMIT_PER_MINUTE]
+                                  (default:6000) How many /api/* requests one
+                                  caller may send the public port in a minute.
+                                  It answers 429 to the rest.
+
   --api-username TEXT             [env:SATELLITE_API_USERNAME] (default:None)
                                   HTTP Basic auth username for the API in
                                   public mode.
@@ -187,12 +198,20 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 - Requests are not kept once they finish, so the `/flows` page and audit logs stay empty. Logs leave out query strings, request contents and the alias in `/aliases/<alias>`.
 - The reverse proxy passes the upstream's status, headers and cookies through, including every value of a repeated header, in order. When the reverse proxy does not answer, the public port returns 502.
 - Satellite refuses to start when an API username or password is set without the public port, since the API checks them only in public mode.
+- A path with a `.` or `..` segment, plainly or percent-encoded once or more (such as `/api/../admin` or `/api/%2e%2e/admin`), gets 400 and never reaches the upstream, which could read it as a path outside `/api/`. A backslash counts as a slash here.
+
+Public mode expects a proxy in front that ends TLS and sets `X-Forwarded-Proto` and `X-Forwarded-For`, such as Heroku's router:
+
+- **A request that came in over plain http gets 403**, with no redirect, so a client never sends its values a second time. Satellite reads `X-Forwarded-Proto` and accepts only `https`. Without the header, as when Satellite runs on one's own machine, it accepts the request.
+- **Each caller may send `SATELLITE_RATE_LIMIT_PER_MINUTE` requests to `/api/*` a minute** (6,000 by default), counted in fixed one-minute windows. The rest get 429 with `Retry-After`. The caller is the last address in `X-Forwarded-For`, which the proxy adds, or the connection's address without the header. A caller with an IPv6 address counts as its whole /64. A request with more than one `X-Forwarded-For` line gets 400, since Heroku's router adds the caller to the first line only. Without a proxy in front, a caller can choose its own address, so the limit does not hold. Counts are kept in memory, per copy of Satellite.
+
+Anyone can call `/api/*`, and Satellite tokenizes and stores the values in a request before the upstream sees it, whether or not the upstream then accepts it. The request size and rate limits slow how fast a stranger can fill the database; they do not stop it.
 
 `/api/*` holds each request and its response in memory before passing them on, so it does not stream. It has these limits:
 
 | Limit | Value | When it is passed |
 | --- | --- | --- |
-| Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message, and the connection closes |
+| Request body | `SATELLITE_MAX_REQUEST_SIZE`, 20 MiB (20,971,520 bytes) by default | 413 with a plain text message, and the connection closes. `/aliases` closes the connection with a bare 400 |
 | Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message, as soon as the response passes the limit |
 | Time for the upstream to answer in full | 300 seconds | 504 with a plain text message |
 
