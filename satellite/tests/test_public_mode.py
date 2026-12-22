@@ -346,6 +346,27 @@ def test_chunked_response_with_nothing_to_reveal(satellite):
     assert json.loads(response.body) == data
 
 
+def test_chunked_request_with_a_wrong_content_length_stays_one_request(satellite):
+    FakeUpstream.received_bodies.clear()
+    body = b'{"name": "Ann", "note": "nothing to tokenize"}'
+
+    # Straight to the reverse proxy: the public port refuses such a request.
+    port = satellite['ports']['reverse']
+    with socket.create_connection(('127.0.0.1', port), timeout=10) as sock:
+        sock.sendall(
+            b'POST /api/save HTTP/1.1\r\nHost: localhost\r\n'
+            b'Content-Type: application/json\r\nContent-Length: 4\r\n'
+            b'Transfer-Encoding: chunked\r\n\r\n'
+            b'%x\r\n%s\r\n0\r\n\r\n' % (len(body), body)
+        )
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        assert response.status == 201
+        assert response.read() == body
+
+    assert FakeUpstream.received_bodies == [body]
+
+
 def test_request_that_fails_to_tokenize_never_reaches_the_upstream(satellite):
     FakeUpstream.received_bodies.clear()
 

@@ -1,9 +1,10 @@
 import json
 import logging
 import traceback
+from typing import Union
 
 from mitmproxy.connections import ServerConnection
-from mitmproxy.http import HTTPFlow, HTTPResponse
+from mitmproxy.http import HTTPFlow, HTTPRequest, HTTPResponse
 
 from satellite import audit_logs, ctx, db
 from satellite.aliases import RedactFailed, RevealFailed
@@ -154,11 +155,31 @@ class VaultFlows:
         phase_obj = getattr(flow, phase.value.lower())
         phase_obj.match_details = match_details
 
-        # mitmproxy sets Content-Length when a body is changed, but leaves the
-        # Transfer-Encoding of a message that came in chunks. Clients refuse a
-        # message with both. The whole body is in memory, so one is enough.
-        if 'Content-Length' in phase_obj.headers:
-            phase_obj.headers.pop('Transfer-Encoding', None)
+        _keep_one_body_length(phase_obj)
+
+
+def _keep_one_body_length(message: Union[HTTPRequest, HTTPResponse]):
+    """
+    Leaves a message that came in chunks with one header that says where its
+    body ends. It can have two: mitmproxy adds a Content-Length when a body is
+    changed, and accepts a message whose sender set both. Clients refuse such
+    a message, or trust the wrong header and read the rest of the body as the
+    next message.
+    """
+    headers = message.headers
+    codings = headers.get('Transfer-Encoding', '').strip().lower()
+    # The same test as mitmproxy's, which then sends the body in chunks.
+    if 'Content-Length' not in headers or 'chunked' not in codings:
+        return
+
+    if codings == 'chunked':
+        del headers['Transfer-Encoding']
+        # The sender's own Content-Length may not match the body.
+        headers['Content-Length'] = str(len(message.raw_content))
+    else:
+        # Only this header tells the receiver about the other codings, such as
+        # gzip, which mitmproxy does not decode.
+        del headers['Content-Length']
 
 
 def _error_response(flow: HTTPFlow, message: str) -> HTTPResponse:
