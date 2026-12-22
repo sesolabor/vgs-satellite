@@ -154,6 +154,12 @@ class VaultFlows:
         phase_obj = getattr(flow, phase.value.lower())
         phase_obj.match_details = match_details
 
+        # mitmproxy sets Content-Length when a body is changed, but leaves the
+        # Transfer-Encoding of a message that came in chunks. Clients refuse a
+        # message with both. The whole body is in memory, so one is enough.
+        if 'Content-Length' in phase_obj.headers:
+            phase_obj.headers.pop('Transfer-Encoding', None)
+
 
 def _error_response(flow: HTTPFlow, message: str) -> HTTPResponse:
     # mitmproxy sends a response's body whatever the method, and a client
