@@ -141,7 +141,7 @@ DEFAULT_CONFIG = SatelliteConfig()
         '[env:SATELLITE_MAX_REQUEST_SIZE] '
         f'(default:{DEFAULT_CONFIG.max_request_size}) The largest request '
         'body, in bytes, the public port accepts. It answers 413 to a larger '
-        'one.'
+        'one on /api/*, and closes the connection with a bare 400 elsewhere.'
     ),
 )
 @click.option(

@@ -640,6 +640,10 @@ def test_large_body_to_the_api_is_refused_before_it_is_sent(satellite):
         b'/api/..%2fx',
         b'/api/%252e%252e/x',
         b'/api/..\\x',
+        b'/api/.\t./x',
+        b'/api/..\t/x',
+        b'/api/.\r./x',
+        b'/api/..#',
         b'/aliases/..',
     ],
 )
@@ -672,6 +676,39 @@ def test_plain_http_is_refused(satellite, protocol):
         satellite, '/aliases?q=tok_unknown', auth=(USERNAME, PASSWORD), headers=headers
     )
     assert response.code == 403
+
+
+def test_refusal_comes_after_the_body(satellite):
+    # A refusal sent while the client still sends would break the connection,
+    # which Heroku's router turns into a 503.
+    FakeUpstream.received_paths.clear()
+    body = b'x' * 2 * 1024 * 1024
+    with socket.create_connection(
+        ('127.0.0.1', satellite['ports']['public']), timeout=10
+    ) as sock:
+        sock.sendall(
+            b'POST /api/save HTTP/1.1\r\nHost: satellite\r\n'
+            b'X-Forwarded-Proto: http\r\nContent-Length: %d\r\n\r\n' % len(body)
+        )
+        for start in range(0, len(body), 64 * 1024):
+            sock.sendall(body[start : start + 64 * 1024])
+            time.sleep(0.001)
+        # The connection then serves the next request.
+        sock.sendall(b'GET /api/get HTTP/1.1\r\nHost: satellite\r\n\r\n')
+        stream = sock.makefile('rb')
+        statuses = []
+        for _ in range(2):
+            statuses.append(stream.readline())
+            headers = HTTPHeaders()
+            while True:
+                line = stream.readline()
+                if line in (b'\r\n', b''):
+                    break
+                headers.parse_line(line.decode())
+            stream.read(int(headers.get('Content-Length', 0)))
+    assert statuses[0].startswith(b'HTTP/1.1 403 ')
+    assert statuses[1].startswith(b'HTTP/1.1 200 ')
+    assert FakeUpstream.received_paths == ['/api/get']
 
 
 def test_https_passes(satellite):
@@ -927,12 +964,12 @@ class TestReverseProxyRateLimit(SizedUpstreamTestCase):
         self.assertEqual(self._get('2001:db8::3').code, 429)
         self.assertEqual(self._get('2001:db8:0:1::1').code, 200)
 
-    def test_several_forwarded_for_lines_are_refused(self):
-        # Heroku's router adds the caller to the first line only, so the
-        # caller could hide behind a second one.
-        response = self._get('203.0.113.1', '198.51.100.7')
-        self.assertEqual(response.code, 400)
-        self.assertEqual(SizedUpstream.received_paths, [])
+    def test_the_caller_is_last_across_lines(self):
+        # A proxy may add the caller on a line of its own.
+        for _ in range(3):
+            self.assertEqual(self._get('198.51.100.7', '203.0.113.1').code, 200)
+        self.assertEqual(self._get('203.0.113.1').code, 429)
+        self.assertEqual(self._get('203.0.113.1', '198.51.100.7').code, 200)
 
 
 class TestReverseProxyQueue(SizedUpstreamTestCase):

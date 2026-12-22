@@ -32,7 +32,7 @@ class SatelliteConfig:
     forward_proxy_port: int = 9099
     log_path: Optional[str] = None
     # The largest request body the public port accepts, in bytes.
-    max_request_size: int = 20 * 1024 * 1024
+    max_request_size: int = 32 * 1024 * 1024
     public_port: Optional[int] = None
     # How many /api/* requests one caller may send the public port in a minute.
     rate_limit_per_minute: int = 6000

@@ -46,3 +46,14 @@ def test_db_path_env_var_that_is_a_directory(start, tmp_path):
     assert 'is a directory' in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
     app.db.configure.assert_not_called()
+
+
+def test_limits_from_the_environment(start):
+    result = start(
+        [],
+        {'SATELLITE_MAX_REQUEST_SIZE': '10', 'SATELLITE_RATE_LIMIT_PER_MINUTE': '1'},
+    )
+
+    assert result.exit_code == 0, result.output
+    config = app.WebApplication.call_args[0][0]
+    assert (config.max_request_size, config.rate_limit_per_minute) == (10, 1)

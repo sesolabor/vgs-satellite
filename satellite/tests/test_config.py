@@ -18,7 +18,7 @@ DEFAULT_CONFIG_VALUES = MappingProxyType(
         'debug': False,
         'forward_proxy_port': 9099,
         'log_path': None,
-        'max_request_size': 20 * 1024 * 1024,
+        'max_request_size': 32 * 1024 * 1024,
         'public_port': None,
         'rate_limit_per_minute': 6000,
         'reverse_proxy_port': 9098,

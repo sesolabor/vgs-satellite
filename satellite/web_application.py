@@ -10,7 +10,7 @@ import traceback
 from functools import partial
 from pathlib import Path
 from typing import Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from tornado import autoreload
 from tornado.httpclient import AsyncHTTPClient, HTTPRequest
@@ -310,7 +310,11 @@ def _end_to_end_headers(headers: HTTPHeaders) -> HTTPHeaders:
 
 @stream_request_body
 class RefusedHandler(QuietErrorsMixin, RequestHandler):
-    """Answers with an error before the request's body is read."""
+    """
+    Answers with an error once the request's body has arrived, and drops the
+    body. An answer that came first would close the connection while the
+    client still sends, and Heroku's router would answer 503 instead (H18).
+    """
 
     SUPPORTED_METHODS = _AnyMethod()
 
@@ -319,15 +323,21 @@ class RefusedHandler(QuietErrorsMixin, RequestHandler):
         self._refusal = (status, message, headers or {})
 
     def prepare(self):
+        # As in ReverseProxyHandler, every request runs one method, refuse().
+        self._method = self.request.method
+        self.request.method = 'REFUSE'
+
+    def data_received(self, chunk: bytes):
+        pass
+
+    def refuse(self):
+        self.request.method = self._method  # For the access log.
         status, message, headers = self._refusal
         self.set_status(status)
         for name, value in headers.items():
             self.set_header(name, value)
         self.set_header('Content-Type', 'text/plain; charset=UTF-8')
         self.finish(message)
-
-    def data_received(self, chunk: bytes):
-        pass
 
 
 class _RateLimiter:
@@ -365,20 +375,16 @@ def _has_dot_segment(path: str) -> bool:
         path = decoded
 
 
-def _caller(request) -> Optional[str]:
+def _caller(request) -> str:
     """
-    The address that sent the request, or None when it can't be known.
+    The address that sent the request.
 
     Behind a proxy such as Heroku's router, the socket's peer is the proxy, so
-    the caller is the address the proxy adds at the end of X-Forwarded-For. A
-    client may send its own X-Forwarded-For first, and Heroku's router then
-    adds the caller at the end of the first line, so a request with several
-    lines has no caller Satellite can trust.
+    the caller is the address the proxy adds at the end of X-Forwarded-For,
+    after any the caller sent itself, on one line or several.
     """
-    forwarded = request.headers.get_list('X-Forwarded-For')
-    if len(forwarded) > 1:
-        return None
-    address = forwarded[0].split(',')[-1].strip() if forwarded else request.remote_ip
+    forwarded = ','.join(request.headers.get_list('X-Forwarded-For'))
+    address = forwarded.split(',')[-1].strip() if forwarded else request.remote_ip
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
@@ -440,16 +446,14 @@ class PublicApplication(Application):
         protocols = request.headers.get_list('X-Forwarded-Proto')
         if protocols and protocols != ['https']:
             return {'status': 403, 'message': 'Use https.'}
-        if _has_dot_segment(request.path):
+        # The client that forwards a request drops a tab, a line break and
+        # anything after a #, which can make a dot segment of what was not
+        # one, so the path is also checked as it will be forwarded.
+        forwarded_path = urlsplit(f'http://satellite{request.uri}').path
+        if _has_dot_segment(request.path) or _has_dot_segment(forwarded_path):
             return {'status': 400, 'message': 'A path with a . or .. segment.'}
         if request.path.startswith('/api/'):
-            caller = _caller(request)
-            if caller is None:
-                return {
-                    'status': 400,
-                    'message': 'More than one X-Forwarded-For header.',
-                }
-            seconds = self._rate_limiter.seconds_to_wait(caller)
+            seconds = self._rate_limiter.seconds_to_wait(_caller(request))
             if seconds:
                 return {
                     'status': 429,
