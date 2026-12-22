@@ -632,3 +632,44 @@ def test_replay_of_a_refused_flow_is_processed_as_new(route_to, monkeypatch):
     VaultFlows().response(flow)
     assert flow.response is upstream
     assert flow.response_raw.content == upstream.content
+
+
+@pytest.mark.parametrize('phase', [Phase.REQUEST, Phase.RESPONSE])
+@pytest.mark.parametrize(
+    'codings, content_length, expected',
+    [
+        ('chunked', '4', (None, '14')),
+        ('Chunked', '4', (None, '14')),
+        ('chunked', None, ('chunked', None)),
+        ('gzip, chunked', '14', ('gzip, chunked', None)),
+        (None, '14', (None, '14')),
+    ],
+)
+def test_message_has_one_body_length(
+    route_to, monkeypatch, phase, codings, content_length, expected
+):
+    route_to(RuleEntryFactory(phase=phase))
+    monkeypatch.setattr(
+        'satellite.vault.vault_handler.transform', Mock(return_value=False)
+    )
+    flow = load_flow('http_raw')
+    flow.server_conn.wfile = Mock(get_log=Mock(return_value=b''))
+    flow.server_conn.rfile = Mock(get_log=Mock(return_value=b''))
+    message = flow.request if phase == Phase.REQUEST else flow.response
+    message.raw_content = b'{"foo": "bar"}'
+    for name, value in [
+        ('Transfer-Encoding', codings),
+        ('Content-Length', content_length),
+    ]:
+        message.headers.pop(name, None)
+        if value:
+            message.headers[name] = value
+
+    getattr(VaultFlows(), phase.value.lower())(flow)
+
+    headers = message.headers
+    assert (
+        headers.get('Transfer-Encoding'),
+        headers.get('Content-Length'),
+    ) == expected
+    assert message.raw_content == b'{"foo": "bar"}'
