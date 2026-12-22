@@ -666,6 +666,10 @@ def test_large_body_to_the_api_is_refused_before_it_is_sent(satellite):
         b'/api/.\r./x',
         b'/api/..#',
         b'/aliases/..',
+        b'/api/..;/x',
+        b'/api/.;a=b/x',
+        b'/api/%2e%2e;/x',
+        b'/api/..%3b/x',
     ],
 )
 def test_dot_segments_are_refused(satellite, path):
@@ -675,14 +679,37 @@ def test_dot_segments_are_refused(satellite, path):
     assert FakeUpstream.received_paths == []
 
 
-def test_dots_within_a_segment_pass(satellite):
+def test_path_encoded_many_times_is_refused_quickly(satellite):
     FakeUpstream.received_paths.clear()
-    path = '/api/v1.2/...x/.well-known/a..b'
+    # Each decode takes off one "25", so without a cap this takes seconds.
+    path = b'/api/%' + b'25' * 30_000 + b'41'
+    start = time.monotonic()
+    status = _status_line(satellite, b'', request=b'GET ' + path)
+    assert status.startswith(b'HTTP/1.1 400 ')
+    assert time.monotonic() - start < 1
+    assert FakeUpstream.received_paths == []
+
+
+def test_path_encoded_a_few_times_passes(satellite):
+    FakeUpstream.received_paths.clear()
+    path = '/api/a%252520b'
     assert _fetch(satellite, path).code == 200
     assert FakeUpstream.received_paths == [path]
 
 
-@pytest.mark.parametrize('protocol', ['http', 'https, http', 'http, https'])
+def test_target_that_is_not_a_url_is_a_bad_request(satellite):
+    status = _status_line(satellite, b'', request=b'GET [')
+    assert status.startswith(b'HTTP/1.1 400 ')
+
+
+def test_dots_within_a_segment_pass(satellite):
+    FakeUpstream.received_paths.clear()
+    path = '/api/v1.2/...x/.well-known/a..b/a;b=..'
+    assert _fetch(satellite, path).code == 200
+    assert FakeUpstream.received_paths == [path]
+
+
+@pytest.mark.parametrize('protocol', ['http', 'https, http', 'http, https', ''])
 def test_plain_http_is_refused(satellite, protocol):
     FakeUpstream.received_bodies.clear()
     headers = {'X-Forwarded-Proto': protocol}
@@ -699,11 +726,14 @@ def test_plain_http_is_refused(satellite, protocol):
     assert response.code == 403
 
 
-def test_refusal_comes_after_the_body(satellite):
+@pytest.mark.parametrize(
+    'size', [2 * 1024 * 1024, MAX_REQUEST_SIZE + 1], ids=['2 MiB', 'over the limit']
+)
+def test_refusal_comes_after_the_body(satellite, size):
     # A refusal sent while the client still sends would break the connection,
     # which Heroku's router turns into a 503.
     FakeUpstream.received_paths.clear()
-    body = b'x' * 2 * 1024 * 1024
+    body = b'x' * size
     with socket.create_connection(
         ('127.0.0.1', satellite['ports']['public']), timeout=10
     ) as sock:
@@ -732,8 +762,9 @@ def test_refusal_comes_after_the_body(satellite):
     assert FakeUpstream.received_paths == ['/api/get']
 
 
-def test_https_passes(satellite):
-    headers = {'X-Forwarded-Proto': 'https'}
+@pytest.mark.parametrize('protocol', ['https', 'HTTPS', 'https, https', 'https,https'])
+def test_https_passes(satellite, protocol):
+    headers = {'X-Forwarded-Proto': protocol}
     response = _post_json(satellite, '/api/save', {'ssn': SSN}, headers=headers)
     assert response.code == 201
     response = _fetch(
@@ -984,6 +1015,26 @@ class TestReverseProxyRateLimit(SizedUpstreamTestCase):
             self.assertEqual(self._get(address).code, 200)
         self.assertEqual(self._get('2001:db8::3').code, 429)
         self.assertEqual(self._get('2001:db8:0:1::1').code, 200)
+
+    def test_ipv4_callers_written_as_ipv6_are_counted_apart(self):
+        for _ in range(3):
+            self.assertEqual(self._get('::ffff:203.0.113.1').code, 200)
+        self.assertEqual(self._get('::ffff:203.0.113.1').code, 429)
+        self.assertEqual(self._get('203.0.113.1').code, 429)
+        self.assertEqual(self._get('::ffff:203.0.113.2').code, 200)
+
+    def test_a_value_that_is_not_an_address_does_not_make_a_new_caller(self):
+        for junk in ['one', 'two', '203.0.113.1, three']:
+            self.assertEqual(self._get(junk).code, 200)
+        self.assertEqual(self._get('four').code, 429)
+        self.assertEqual(self._get().code, 429)  # The connection's address.
+
+    def test_callers_over_the_maximum_share_one_count(self):
+        with mock.patch('satellite.web_application.MAX_COUNTED_CALLERS', 1):
+            for last in [1, 2, 3, 4]:
+                self.assertEqual(self._get(f'203.0.113.{last}').code, 200)
+            self.assertEqual(self._get('203.0.113.5').code, 429)
+            self.assertEqual(self._get('203.0.113.1').code, 200)
 
     def test_the_caller_is_last_across_lines(self):
         # A proxy may add the caller on a line of its own.

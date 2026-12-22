@@ -71,6 +71,13 @@ REQUEST_TIMEOUT = 300  # Seconds for the whole exchange with the upstream.
 # The public port counts each caller's /api/* requests in windows of this
 # many seconds, against the rate_limit_per_minute setting.
 RATE_LIMIT_WINDOW = 60
+# The callers past this many in one window share a count, so that addresses
+# made up by the sender can't use up the memory.
+MAX_COUNTED_CALLERS = 100_000
+
+# A path still percent-encoded after this many decodes is refused. Each decode
+# reads the whole path, so a long one could otherwise take seconds.
+MAX_PATH_DECODES = 5
 
 
 class _ResponseTooLarge(Exception):
@@ -323,6 +330,9 @@ class RefusedHandler(QuietErrorsMixin, RequestHandler):
         self._refusal = (status, message, headers or {})
 
     def prepare(self):
+        # The body is dropped as it arrives, so one of any size may finish and
+        # its sender then reads this answer, not a bare 400.
+        self.request.connection.set_max_body_size(sys.maxsize)
         # As in ReverseProxyHandler, every request runs one method, refuse().
         self._method = self.request.method
         self.request.method = 'REFUSE'
@@ -356,6 +366,8 @@ class _RateLimiter:
             # callers of one window.
             self._counts.clear()
             self._window_end = now + RATE_LIMIT_WINDOW
+        if caller not in self._counts and len(self._counts) >= MAX_COUNTED_CALLERS:
+            caller = ''  # The callers over the maximum share one count.
         count = self._counts.get(caller, 0)
         if count >= self._limit:
             return max(1, math.ceil(self._window_end - now))
@@ -363,16 +375,23 @@ class _RateLimiter:
         return 0
 
 
-def _has_dot_segment(path: str) -> bool:
+def _has_unsafe_path(path: str) -> bool:
+    """
+    Whether a server behind could read a . or .. segment in the path, or the
+    path is still encoded after MAX_PATH_DECODES.
+    """
     # Decoded again and again, since a server behind may decode a path more
-    # than once. Some servers also read a backslash as a slash.
-    while True:
-        if {'.', '..'} & set(re.split(r'[/\\]', path)):
+    # than once. Some servers also read a backslash as a slash, and drop what
+    # follows a semicolon in a segment.
+    for _ in range(MAX_PATH_DECODES + 1):
+        segments = re.split(r'[/\\]', path)
+        if any(segment.split(';')[0] in ('.', '..') for segment in segments):
             return True
         decoded = unquote(path)
         if decoded == path:
             return False
         path = decoded
+    return True
 
 
 def _caller(request) -> str:
@@ -384,15 +403,18 @@ def _caller(request) -> str:
     after any the caller sent itself, on one line or several.
     """
     forwarded = ','.join(request.headers.get_list('X-Forwarded-For'))
-    address = forwarded.split(',')[-1].strip() if forwarded else request.remote_ip
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return address
-    if ip.version == 6:
-        # One IPv6 client usually holds a whole /64.
-        return str(ipaddress.ip_network(f'{ip}/64', strict=False))
-    return str(ip)
+    for address in [forwarded.split(',')[-1].strip(), request.remote_ip]:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            continue  # No header, or not an address: use the connection's.
+        # An IPv4 address written as IPv6, such as ::ffff:203.0.113.1.
+        ip = getattr(ip, 'ipv4_mapped', None) or ip
+        if ip.version == 6:
+            # One IPv6 client usually holds a whole /64.
+            return str(ipaddress.ip_network(f'{ip}/64', strict=False))
+        return str(ip)
+    return request.remote_ip
 
 
 class PublicApplication(Application):
@@ -402,8 +424,8 @@ class PublicApplication(Application):
 
     It expects to sit behind a proxy that ends TLS and sets X-Forwarded-Proto
     and X-Forwarded-For, such as Heroku's router. It refuses a request that
-    came in over plain http, a path with a . or .. segment, and /api/* requests
-    from a caller over rate_limit_per_minute.
+    came in over plain http, a path with a . or .. segment or encoded too many
+    times, and /api/* requests from a caller over rate_limit_per_minute.
     """
 
     def __init__(self, config: SatelliteConfig):
@@ -443,15 +465,25 @@ class PublicApplication(Application):
         # Without a proxy in front there is no X-Forwarded-Proto, as when
         # Satellite runs on one's own machine. A redirect would have the
         # client send its request, and any value in it, a second time.
-        protocols = request.headers.get_list('X-Forwarded-Proto')
-        if protocols and protocols != ['https']:
+        # With several proxies there can be a value for each, and one http
+        # among them means the values crossed that part in plain text.
+        protocols = ','.join(request.headers.get_list('X-Forwarded-Proto'))
+        if 'X-Forwarded-Proto' in request.headers and any(
+            protocol.strip().lower() != 'https' for protocol in protocols.split(',')
+        ):
             return {'status': 403, 'message': 'Use https.'}
         # The client that forwards a request drops a tab, a line break and
         # anything after a #, which can make a dot segment of what was not
         # one, so the path is also checked as it will be forwarded.
-        forwarded_path = urlsplit(f'http://satellite{request.uri}').path
-        if _has_dot_segment(request.path) or _has_dot_segment(forwarded_path):
-            return {'status': 400, 'message': 'A path with a . or .. segment.'}
+        try:
+            forwarded_path = urlsplit(f'http://satellite{request.uri}').path
+        except ValueError:  # Such as "GET [".
+            return {'status': 400, 'message': 'Not a valid path.'}
+        if _has_unsafe_path(request.path) or _has_unsafe_path(forwarded_path):
+            return {
+                'status': 400,
+                'message': 'A path with a . or .. segment, or encoded too many times.',
+            }
         if request.path.startswith('/api/'):
             seconds = self._rate_limiter.seconds_to_wait(_caller(request))
             if seconds:
