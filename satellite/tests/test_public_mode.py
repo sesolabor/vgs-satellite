@@ -71,7 +71,12 @@ ROUTE_ENTRY = """    - classifiers: {{}}
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
-    """Echoes the request body, with the status asked for in X-Answer."""
+    """
+    Echoes the request body, with the status asked for in X-Answer. With
+    X-Chunked, it sends the body in chunks and no Content-Length.
+    """
+
+    protocol_version = 'HTTP/1.1'  # Chunks need it.
 
     received_bodies = []
     received_headers = []
@@ -93,7 +98,14 @@ class FakeUpstream(BaseHTTPRequestHandler):
     def _respond(self, status: int, body: bytes):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
-        self.send_header('Content-Length', str(len(body)))
+        chunked = 'X-Chunked' in self.headers
+        if chunked:
+            self.send_header('Transfer-Encoding', 'chunked')
+            half = len(body) // 2
+            chunks = [body[:half], body[half:], b'']
+            body = b''.join(b'%x\r\n%s\r\n' % (len(c), c) for c in chunks)
+        else:
+            self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Upstream', 'fake')
         self.send_header('X-Tab', 'a\tb')
         self.send_header('Set-Cookie', 'first=1; Path=/')
@@ -310,6 +322,46 @@ def test_save_and_reveal_through_the_proxy(satellite):
     response = _post_json(satellite, '/api/reveal', {'ssn': token})
     assert response.code == 201
     assert json.loads(response.body) == {'ssn': SSN}
+
+
+def test_reveal_in_a_chunked_response(satellite):
+    token = json.loads(_post_json(satellite, '/api/save', {'ssn': SSN}).body)['ssn']
+
+    response = _post_json(
+        satellite, '/api/show', {'ssn': token}, headers={'X-Chunked': '1'}
+    )
+
+    assert response.code == 201
+    assert json.loads(response.body) == {'ssn': SSN}
+    assert response.headers['X-Upstream'] == 'fake'
+
+
+def test_chunked_response_with_nothing_to_reveal(satellite):
+    data = {'name': 'Ann'}
+    response = _post_json(satellite, '/api/show', data, headers={'X-Chunked': '1'})
+    assert response.code == 201
+    assert json.loads(response.body) == data
+
+
+def test_chunked_request_with_a_wrong_content_length_stays_one_request(satellite):
+    FakeUpstream.received_bodies.clear()
+    body = b'{"name": "Ann", "note": "nothing to tokenize"}'
+
+    # Straight to the reverse proxy: the public port refuses such a request.
+    port = satellite['ports']['reverse']
+    with socket.create_connection(('127.0.0.1', port), timeout=10) as sock:
+        sock.sendall(
+            b'POST /api/save HTTP/1.1\r\nHost: localhost\r\n'
+            b'Content-Type: application/json\r\nContent-Length: 4\r\n'
+            b'Transfer-Encoding: chunked\r\n\r\n'
+            b'%x\r\n%s\r\n0\r\n\r\n' % (len(body), body)
+        )
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        assert response.status == 201
+        assert response.read() == body
+
+    assert FakeUpstream.received_bodies == [body]
 
 
 def test_request_that_fails_to_tokenize_never_reaches_the_upstream(satellite):
