@@ -135,6 +135,19 @@ Options:
                                   proxy does not start and requests are not
                                   kept in memory.
 
+  --max-request-size INTEGER      [env:SATELLITE_MAX_REQUEST_SIZE]
+                                  (default:33554432) The largest request body,
+                                  in bytes, the public port accepts. It
+                                  answers 413 to a larger one on /api/*, and
+                                  closes the connection with a bare 400
+                                  elsewhere.
+
+  --rate-limit-per-minute INTEGER
+                                  [env:SATELLITE_RATE_LIMIT_PER_MINUTE]
+                                  (default:6000) How many /api/* requests one
+                                  caller may send the public port in a minute.
+                                  It answers 429 to the rest.
+
   --api-username TEXT             [env:SATELLITE_API_USERNAME] (default:None)
                                   HTTP Basic auth username for the API in
                                   public mode.
@@ -187,12 +200,22 @@ In public mode Satellite listens on the public port, on all interfaces, and serv
 - Requests are not kept once they finish, so the `/flows` page and audit logs stay empty. Logs leave out query strings, request contents and the alias in `/aliases/<alias>`.
 - The reverse proxy passes the upstream's status, headers and cookies through, including every value of a repeated header, in order. When the reverse proxy does not answer, the public port returns 502.
 - Satellite refuses to start when an API username or password is set without the public port, since the API checks them only in public mode.
+- A path with a `.` or `..` segment, plainly or percent-encoded once or more (such as `/api/../admin` or `/api/%2e%2e/admin`), gets 400 and never reaches the upstream, which could read it as a path outside `/api/`. A backslash counts as a slash here, and what follows a `;` in a segment is ignored, as some servers do. A path that is still encoded after five decodes gets 400 too.
+
+Public mode expects a proxy in front that ends TLS and sets `X-Forwarded-Proto` and `X-Forwarded-For`, such as Heroku's router:
+
+- **A request that came in over plain http gets 403**, with no redirect, so a client never sends its values a second time. Satellite reads `X-Forwarded-Proto`, which can hold a value from each of several proxies, and accepts the request only if every one is `https`. Without the header, as when Satellite runs on one's own machine, it accepts the request.
+- **Each caller may send `SATELLITE_RATE_LIMIT_PER_MINUTE` requests to `/api/*` a minute** (6,000 by default), counted in fixed one-minute windows. The rest get 429 with `Retry-After`. The caller is the last address in `X-Forwarded-For`, across all its lines, which the proxy adds after any the caller sent, or the connection's address without the header or when that value is not an IP address. A caller with an IPv6 address counts as its whole /64. Without a proxy in front, a caller can choose its own address, so the limit does not hold. Counts are kept in memory, per copy of Satellite, for up to 100,000 callers a minute; the callers past that share one count. `/aliases` is not counted: its password protects it.
+
+Satellite answers these refusals once the request's body has arrived, and drops the body. An earlier answer would close the connection while the client still sends, which Heroku's router reports as a 503.
+
+**The limits do not stop a stranger from filling the database.** Anyone can call `/api/*`, and Satellite tokenizes and stores the values in a request before the upstream sees it, whether or not the upstream then accepts it. A route that tokenizes a document must take bodies of many megabytes, so a few dozen requests within the limits can store a gigabyte. Satellite does not remove the values after the upstream refuses a request: it saves each value at once and reuses a saved value for any later request that holds the same one, so removing it could break a token another request has already passed on.
 
 `/api/*` holds each request and its response in memory before passing them on, so it does not stream. It has these limits:
 
 | Limit | Value | When it is passed |
 | --- | --- | --- |
-| Request body | 100 MiB (104,857,600 bytes) | 413 with a plain text message, and the connection closes |
+| Request body | `SATELLITE_MAX_REQUEST_SIZE`, 32 MiB (33,554,432 bytes) by default | 413 with a plain text message, and the connection closes. `/aliases` closes the connection with a bare 400 |
 | Response body | 100 MiB (104,857,600 bytes) | 502 with a plain text message, as soon as the response passes the limit |
 | Time for the upstream to answer in full | 300 seconds | 504 with a plain text message |
 

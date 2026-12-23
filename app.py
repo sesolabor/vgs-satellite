@@ -134,6 +134,28 @@ DEFAULT_CONFIG = SatelliteConfig()
     ),
 )
 @click.option(
+    '--max-request-size',
+    type=int,
+    envvar='SATELLITE_MAX_REQUEST_SIZE',
+    help=(
+        '[env:SATELLITE_MAX_REQUEST_SIZE] '
+        f'(default:{DEFAULT_CONFIG.max_request_size}) The largest request '
+        'body, in bytes, the public port accepts. It answers 413 to a larger '
+        'one on /api/*, and closes the connection with a bare 400 elsewhere.'
+    ),
+)
+@click.option(
+    '--rate-limit-per-minute',
+    type=int,
+    envvar='SATELLITE_RATE_LIMIT_PER_MINUTE',
+    help=(
+        '[env:SATELLITE_RATE_LIMIT_PER_MINUTE] '
+        f'(default:{DEFAULT_CONFIG.rate_limit_per_minute}) How many /api/* '
+        'requests one caller may send the public port in a minute. It answers '
+        '429 to the rest.'
+    ),
+)
+@click.option(
     '--api-username',
     envvar='SATELLITE_API_USERNAME',
     help=(
